@@ -6,7 +6,7 @@
 
 两个多月过去了，我们一直在倾听用户反馈，持续迭代优化。今天，UniMCPSim **正式发布 v2.9.0 版本**，带来了一项杀手级功能：**MCP Playground**！
 
-![MCP Playground](../images/screenshots/mcp-server-playground.png)
+![Playground 调试操作示意](../images/screenshots/mcp-server-playground.svg)
 
 ---
 
