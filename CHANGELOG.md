@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 新增
 - 新增 GitHub Actions Docker 发布流程，支持推送 `main` 或 `v*` 标签时自动构建并发布 GHCR 镜像。
-- Dockerfile 支持 `PYTHON_IMAGE` 构建参数，内网环境可复用已有基础镜像（如 `legacy_client-backend:latest`）加速构建。
+- Dockerfile 支持 `PYTHON_IMAGE` 构建参数，内网环境可复用已有基础镜像（如 `python:3.11-slim`）加速构建。
 - Dockerfile 支持 `USE_CHINA_MIRRORS=true`，用于启用国内 apt / PyPI 镜像源。
 
 ### 变更

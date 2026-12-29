@@ -60,7 +60,7 @@ UniMCPSim/
 │       ├── diagrams/        # 架构图
 │       │   ├── technical-architecture.svg  # 技术架构图 (SVG格式)
 │       │   └── technical-architecture.png  # 技术架构图 (PNG格式)
-│       └── screenshots/     # 功能截图
+│       └── screenshots/     # 操作示意图
 ```
 
 ## 🏗️ 系统架构
@@ -183,7 +183,7 @@ unset HTTP_PROXY
 
 **v2.11.0+ 多配置管理：** 支持预注册多个大模型配置，一键切换活跃配置，配置热切换无需重启服务。
 
-![多LLM配置管理界面](docs/images/screenshots/multi-llm-settings.jpg)
+![模型配置操作示意](docs/images/screenshots/multi-llm-settings.svg)
 
 **传统方式：** 通过 `.env` 文件配置（可选，向后兼容）
 
@@ -389,12 +389,6 @@ docker build \
   --build-arg USE_CHINA_MIRRORS=true \
   --build-arg PYTHON_IMAGE=python:3.11-slim \
   -t unimcpsim:local .
-
-# 如果内网已有基础镜像，也可以复用：
-docker build \
-  --build-arg USE_CHINA_MIRRORS=true \
-  --build-arg PYTHON_IMAGE=legacy_client-backend:latest \
-  -t unimcpsim:local .
 ```
 
 ## 🧪 功能验证测试
@@ -582,7 +576,7 @@ UniMCPSim 完美支持 Cherry Studio 等 MCP 客户端，以下是详细的集�
 
 #### 1. 在 Cherry Studio 中创建 MCP 服务器
 
-![创建MCP服务器](docs/images/screenshots/create-mcp-sever-in-cherry-studio.jpg)
+![连接 MCP 服务操作示意](docs/images/screenshots/create-mcp-sever-in-cherry-studio.svg)
 
 在 Cherry Studio 中：
 1. 打开设置页面
@@ -603,7 +597,7 @@ UniMCPSim 完美支持 Cherry Studio 等 MCP 客户端，以下是详细的集�
 
 #### 3. 查看可用工具列表
 
-![MCP工具列表](docs/images/screenshots/mcp-server-tool-list-in-Cherry-Studio.jpg)
+![查看可用工具操作示意](docs/images/screenshots/mcp-server-tool-list-in-Cherry-Studio.svg)
 
 配置成功后，Cherry Studio 会自动识别 UniMCPSim 提供的所有工具：
 - ✅ 企业微信消息发送
@@ -614,7 +608,7 @@ UniMCPSim 完美支持 Cherry Studio 等 MCP 客户端，以下是详细的集�
 
 #### 4. 在对话中使用 MCP 工具
 
-![使用MCP工具](docs/images/screenshots/use-mcp-server-in-Cherry-Studio.jpg)
+![客户端工具调用操作示意](docs/images/screenshots/use-mcp-server-in-Cherry-Studio.svg)
 
 在 Cherry Studio 的对话界面中：
 1. 自然语言描述需求
@@ -626,7 +620,7 @@ UniMCPSim 完美支持 Cherry Studio 等 MCP 客户端，以下是详细的集�
 
 UniMCPSim v2.9.0 新增 MCP Playground 功能，无需外部客户端即可直接在 Web 界面中测试 MCP Server。
 
-![MCP Playground](docs/images/screenshots/mcp-server-playground.png)
+![Playground 调试操作示意](docs/images/screenshots/mcp-server-playground.svg)
 
 #### 功能特点
 
@@ -716,12 +710,12 @@ UniMCPSim v2.9.0 新增 MCP Playground 功能，无需外部客户端即可直�
 
 #### 创建新应用示例
 
-以下是在管理后台创建新应用的截图示例：
+以下是在管理后台创建新应用的操作示意图：
 
-![创建安恒扫描器应用](docs/images/screenshots/crate-app-anheng-scanner.jpg)
+![创建扫描应用操作示意](docs/images/screenshots/crate-app-anheng-scanner.svg)
 *创建安恒网络安全扫描器应用*
 
-![创建微步威胁情报应用](docs/images/screenshots/create-app-threatbook.jpg)
+![创建情报查询应用操作示意](docs/images/screenshots/create-app-threatbook.svg)
 *创建微步在线威胁情报应用*
 
 通过Web界面可以轻松：
