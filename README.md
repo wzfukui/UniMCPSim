@@ -1,1402 +1,206 @@
-# UniMCPSim - 通用MCP模拟器
+# UniMCPSim · 通用 MCP 模拟器
 
-UniMCPSim是一个通用的MCP（Model Context Protocol）模拟器，可以动态模拟各种产品的API接口，为开发和测试提供便利。
+[雾帜智能 · UniMCPSim](https://github.com/flagify-com/UniMCPSim) 让开发者在接入真实产品前，先验证 MCP 客户端能否发现工具、传递参数、处理返回值和运行工作流。模拟应用按产品路径区分。管理员可以编辑动作、分配 Token 权限、配置 OpenAI 兼容模型，并在 MCP Playground 中测试。
 
-## 🌟 主要特性
+> **v2.13.0-rc.1 是双时代 PoC 预发布里程碑。** 默认启动和 Docker 运行的仍是 v2.12.3 的 Legacy 服务，握手返回 `2025-06-18`。`2026-07-28` 仅在[独立 PoC](poc/dual-era-sdk/README.md) 中验证，尚未接入生产入口。
 
-- **通用MCP模拟器**：基于FastMCP框架，支持标准MCP协议
-- **多产品支持**：预置9个常用产品模拟器，涵盖安全、通讯、网络、工单等领域
-- **MCP Playground** ⭐ NEW v2.9.0：交互式MCP测试工具，通过大模型对话验证MCP Server是否正常工作
-- **AI增强响应**：兼容OpenAI API接口（支持OpenAI、Qwen、Deepseek、Claude、Gemini等），生成真实的模拟响应数据
-- **智能动作生成**：基于数据库提示词模板，AI自动生成API动作定义
-- **配置导入导出** (v2.8.0)：应用配置一键导入导出，支持批量迁移和备份
-- **Web界面配置** (v2.6.0)：通过可视化界面配置大模型参数，无需手动编辑配置文件
-- **增强日志系统**：详细记录所有MCP调用、AI调用、认证失败等，支持DEBUG模式
-- **Web管理界面**：提供完整的Web后台管理系统
-- **Token权限管理**：支持Token认证和细粒度权限控制
-- **模板驱动**：支持自定义提示词模板，快速创建新的应用模拟器
-- **容器化部署** (v2.12.3)：支持Docker Compose、SQLite数据卷持久化和GitHub Actions自动构建发布
+[快速开始](#快速开始) · [预置模拟器](#预置模拟器) · [协议兼容与迁移](#协议兼容与迁移) · [更新日志](CHANGELOG.md)
 
-## 📁 项目结构
+## 快速开始
 
-```
-UniMCPSim/
-├── README.md                 # 项目说明文档
-├── requirements.txt          # Python依赖包
-├── mcp_server.py            # MCP服务器主程序
-├── admin_server.py          # Web管理后台
-├── models.py                # 数据库模型定义
-├── auth_utils.py            # 认证工具
-├── ai_generator.py          # AI响应生成器
-├── mcp_client.py            # MCP客户端（Playground用）
-├── playground_service.py    # Playground服务
-├── logger_utils.py          # 增强日志系统
-├── start_servers.py         # 服务启动脚本
-├── data/                    # 数据目录
-│   └── unimcp.db           # SQLite数据库 (自动创建)
-├── logs/                    # 日志目录 (自动创建)
-│   ├── unimcp_all.log      # 所有日志
-│   ├── unimcp_error.log    # 错误日志
-│   └── unimcp_debug.log    # DEBUG详细日志
-├── static/                  # 静态资源
-│   └── css/
-│       └── main.css        # 统一CSS样式
-├── templates/               # HTML模板
-│   ├── _navigation.html     # 导航组件
-│   ├── _footer.html         # 页脚组件
-│   ├── login.html           # 登录页
-│   ├── dashboard.html       # 仪表板
-│   ├── apps.html            # 应用管理
-│   ├── tokens.html          # Token管理
-│   ├── prompts.html         # 提示词管理
-│   ├── playground.html      # MCP Playground
-│   ├── logs.html            # 审计日志
-│   └── change_password.html # 密码修改
-└── tests/                   # 测试文件
-    ├── simple_test.py       # 核心功能测试
-    └── test_e2e.py         # 端到端测试
-├── docs/                    # 文档目录
-│   └── images/              # 图片资源
-│       ├── diagrams/        # 架构图
-│       │   ├── technical-architecture.svg  # 技术架构图 (SVG格式)
-│       │   └── technical-architecture.png  # 技术架构图 (PNG格式)
-│       └── screenshots/     # 功能截图
-```
+### 从源码启动 Legacy 服务
 
-## 🏗️ 系统架构
-
-UniMCPSim采用分层架构设计，清晰划分各组件职责，确保系统的可扩展性和可维护性。
-
-![技术架构图](docs/images/diagrams/technical-architecture.png)
-
-*技术架构图也提供 [SVG格式](docs/images/diagrams/technical-architecture.svg) 供高清查看*
-
-### 架构层次
-
-系统整体分为四个核心层次，各层之间通过标准化接口进行交互：
-
-#### 1. **客户端层 (Client Layer)**
-- **MCP客户端**: 支持Claude Desktop、Cline、Continue等标准MCP客户端
-- **HTTP客户端**: 兼容cURL、Postman等REST API工具
-- **Web浏览器**: 提供友好的管理界面访问
-- **测试客户端**: 内置自动化测试脚本
-- **外部系统**: 支持CI/CD集成和自动化流程
-
-#### 2. **应用层 (Application Layer)**
-- **MCP服务器** (`mcp_server.py`, 端口9090)
-  - 基于FastMCP框架实现标准MCP协议
-  - 支持动态工具注册和调用
-  - 实现Token认证机制
-  - 提供RESTful API接口
-
-- **管理服务器** (`admin_server.py`, 端口9091)
-  - 基于Flask框架构建
-  - 提供Web管理界面
-  - 用户认证和会话管理
-  - 权限控制和审计功能
-
-- **产品模拟器集合**: 预置9个高频使用场景的模拟器
-- **启动脚本** (`start_servers.py`): 一键启动所有服务
-
-#### 3. **服务层 (Service Layer)**
-- **AI响应生成器** (`ai_generator.py`)
-  - 兼容OpenAI API接口（支持OpenAI、Qwen、Deepseek、Claude、Gemini等）
-  - 智能生成模拟响应数据
-  - 基于提示词模板动态生成动作定义
-  - 详细记录AI调用信息（耗时、token使用量等）
-
-- **增强日志系统** (`logger_utils.py`)
-  - 多层级日志文件（all/error/debug）
-  - 详细记录MCP调用、AI调用、工具调用等
-  - 支持DEBUG模式，记录完整调用详情
-  - 日志自动轮转（10MB/文件，保留5个备份）
-
-- **认证工具** (`auth_utils.py`)
-  - 密码哈希和验证
-  - JWT Token生成和验证
-  - 会话管理
-
-- **数据模型** (`models.py`)
-  - SQLAlchemy ORM映射
-  - 数据库抽象层
-  - 业务实体定义
-
-#### 4. **数据层 (Data Layer)**
-- **SQLite数据库**: 轻量级本地存储，零配置
-- **静态资源**: CSS/JavaScript文件
-- **HTML模板**: Jinja2模板引擎
-- **环境配置**: .env文件管理敏感配置
-
-### 核心工作流程
-
-1. **请求流程**: 客户端 → MCP服务器 → 服务层 → 数据层
-2. **认证流程**: Token验证 → 权限检查 → 资源访问
-3. **AI增强流程**: 请求解析 → 提示词构建 → OpenAI调用 → 响应格式化
-
-### 技术优势
-
-- **标准化协议**: 完整支持MCP协议规范，确保与各类MCP客户端的兼容性
-- **模块化设计**: 各组件职责单一，便于独立开发和测试
-- **AI驱动**: 利用大语言模型能力，动态生成真实的模拟数据
-- **易于扩展**: 通过Web界面或配置文件即可添加新的模拟器
-- **零依赖部署**: SQLite数据库无需额外配置，开箱即用
-
-## 🚀 快速开始
-
-### 1. 环境准备
-
-确保已安装Python 3.8+
+建议使用 Python 3.11。以下命令从上游主仓库安装默认服务。复验双时代 PoC 时请使用包含 `poc/dual-era-sdk/` 的分支工作副本，单独安装依赖。
 
 ```bash
-# 克隆项目
-git clone <repository-url>
+git clone https://github.com/flagify-com/UniMCPSim.git
 cd UniMCPSim
-
-# 创建虚拟环境
-python -m venv venv
-
-# 激活虚拟环境
-# Linux/Mac:
-source venv/bin/activate
-# Windows:
-venv\Scripts\activate
-
-# 安装依赖
-pip install -r requirements.txt
-
-# 设置环境变量（重要！）
-unset HTTPS_PROXY
-unset HTTP_PROXY
-```
-
-### 2. 环境变量配置
-
-**推荐方式：** 通过Web界面配置大模型（v2.6.0+）
-
-从 v2.6.0 开始，您可以通过 Web 管理界面配置大模型参数，无需手动编辑 `.env` 文件：
-
-1. 启动服务后访问：http://localhost:9091/admin/
-2. 登录（默认：admin / admin123）
-3. 点击"大模型配置"菜单
-4. 填写配置并点击"测试连接"验证
-5. 保存配置即可使用
-
-**v2.11.0+ 多配置管理：** 支持预注册多个大模型配置，一键切换活跃配置，配置热切换无需重启服务。
-
-![多LLM配置管理界面](docs/images/screenshots/multi-llm-settings.jpg)
-
-**传统方式：** 通过 `.env` 文件配置（可选，向后兼容）
-
-如果您更喜欢使用配置文件，也可以创建 `.env` 文件：
-
-```bash
-# 创建.env文件
-cat > .env << 'EOF'
-# ===== AI大模型配置 =====
-# 注意：v2.6.0+ 推荐通过Web界面配置，此处配置为备用方式
-# 配置优先级：数据库配置（Web界面）> .env文件
-
-# AI API配置（可选 - 推荐通过Web界面配置）
-# 支持OpenAI、Qwen、Deepseek、Claude、Gemini等所有兼容OpenAI API的服务
-OPENAI_API_KEY=your_api_key_here
-OPENAI_MODEL=gpt-4o-mini
-OPENAI_API_BASE_URL=https://api.openai.com/v1
-OPENAI_ENABLE_THINKING=false  # 禁用思考模式,防止影响JSON输出(默认false)
-OPENAI_STREAM=false  # 控制stream模式,某些模型如qwq-32b强制要求true(默认false)
-
-# ===== 服务端口配置 =====
-MCP_SERVER_PORT=9090
-ADMIN_SERVER_PORT=9091
-
-# ===== 日志配置 =====
-DEBUG=false              # 启用DEBUG模式记录详细调用信息
-LOG_LEVEL=INFO          # 日志级别: DEBUG, INFO, WARNING, ERROR
-LOG_DIR=logs            # 日志文件存储目录
-EOF
-```
-
-**配置优先级说明（v2.6.0+）：**
-- 🥇 **数据库配置**（通过Web界面设置）- 最高优先级
-- 🥈 **`.env` 文件**（传统方式）- 备用方案
-
-⚠️ **注意**：
-- v2.6.0+ 推荐使用Web界面配置大模型（更安全、更方便）
-- 如果数据库中已有配置，将优先使用数据库配置
-- `.env` 文件作为备用方案，确保向后兼容
-- 支持任何兼容OpenAI API接口的服务（OpenAI、Qwen、Deepseek、Claude、Gemini等）
-- 如果没有配置AI API，新建应用的AI辅助生成功能将无法使用
-- 启用`DEBUG=true`可记录完整的调用详情，包括完整token、headers、AI prompt等（仅用于排查问题）
-
-**OPENAI_ENABLE_THINKING配置说明**：
-- 默认值: `false` (禁用thinking模式)
-- 用途: 控制大模型是否启用思考过程输出
-- 重要性: 许多支持thinking模式的大模型(如qwen-thinking、DeepSeek-R1、QwQ等)在启用thinking时会在响应中包含思考过程,这会干扰JSON格式的解析,导致API响应生成失败
-- 建议: 保持默认值`false`,除非你明确知道使用的模型不会因thinking模式影响JSON输出
-- 设置为`true`: 仅在需要调试或使用特定模型时启用
-
-**OPENAI_STREAM配置说明**：
-- 默认值: `false` (禁用stream模式)
-- 用途: 控制是否使用stream模式调用AI API
-- 重要性: 某些模型(如qwq-32b)强制要求使用stream模式,否则会返回400错误:"This model only support stream mode"
-- 适用模型: qwq-32b、部分deepseek-r1变体等
-- 建议: 根据使用的模型调整
-  - 常规模型(gpt-4o-mini、qwen3-max等): 保持`false`
-  - 强制stream模型(qwq-32b等): 设置为`true`
-- 注意: Stream模式下无法获取token使用量统计信息
-
-### 3. 启动服务
-
-#### 方式一：一键启动（推荐）
-```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 python start_servers.py
 ```
 
-#### 方式二：分别启动
-```bash
-# 启动MCP服务器（端口9090）
-python mcp_server.py
+1. 在另一个终端运行 `curl -fsS http://127.0.0.1:9090/health`，确认 `status` 为 `healthy`。`version` 是项目版本，协议版本以握手结果为准。
+2. 打开 `http://127.0.0.1:9091/admin/`。首次登录使用 `admin` / `admin123`，请立即修改密码并限制管理端口的访问范围。
+3. 打开「Token 管理」，创建并启用一个仅授权「腾讯企业微信」的 Token。全新数据库会创建可访问全部预置应用的 Demo Token，首次初始化会在终端显示它。请妥善保管，按需禁用。
+4. 按下节列出工具。启动和工具发现无需模型密钥。未启用模型时，模拟引擎使用默认响应。
 
-# 启动Web管理后台（端口9091）
-python admin_server.py
-```
+### MCP 客户端配置
 
-看到以下输出表示启动成功：
-```
-==========================================================
-UniMCPSim - Universal MCP Simulator
-==========================================================
-
-初始化默认模拟器...
-✅ 已创建默认管理员用户
-
-启动服务...
-服务已启动:
-----------------------------------------------------------
-MCP服务器: http://localhost:9090/<Category>/<Product>?token=<token>
-管理后台: http://localhost:9091/admin/
-默认账号: admin / admin123
-----------------------------------------------------------
-
-按 Ctrl+C 停止服务
-```
-
-### 4. 访问服务
-
-启动成功后，可以访问以下服务：
-
-- **MCP服务器**: http://localhost:9090
-- **Web管理后台**: http://localhost:9091/admin/
-- **默认管理员账号**:
-  - 用户名: `admin`
-  - 密码: `admin123`
-
-## 🐳 Docker部署
-
-### 使用Docker Compose（推荐）
-
-```bash
-# 构建并启动
-docker compose up -d --build
-
-# 查看状态
-docker compose ps
-
-# 查看日志
-docker compose logs -f unimcpsim
-```
-
-默认会挂载以下目录，容器升级或重建不会丢失数据：
-
-```text
-./data  -> /app/data   # SQLite数据库
-./logs  -> /app/logs   # 运行日志
-```
-
-### 使用已发布镜像
-
-GitHub Actions 会在推送 `main` 或 `v*` 标签时构建并发布镜像到 GHCR：
-
-```bash
-docker pull ghcr.io/flagify-com/unimcpsim:latest
-docker run -d --name unimcpsim \
-  --restart unless-stopped \
-  -p 9090:9090 \
-  -p 9091:9091 \
-  -v $(pwd)/data:/app/data \
-  -v $(pwd)/logs:/app/logs \
-  -e TZ=Asia/Shanghai \
-  ghcr.io/flagify-com/unimcpsim:latest
-```
-
-也可以使用指定提交对应的镜像标签，便于在生产环境锁定版本：
-
-```bash
-docker pull ghcr.io/flagify-com/unimcpsim:sha-8ff8e19
-```
-
-> 注意：GitHub Packages 的网页详情页可能因登录状态、组织权限或包权限配置显示 404；部署时以 `docker pull ghcr.io/flagify-com/unimcpsim:<tag>` 为准。如果 `docker pull` 返回 `denied` / `unauthorized`，请检查 GHCR 包是否已设置为 Public；如果返回超时或 TLS 握手失败，通常是网络或企业出口未放行 GHCR 相关域名。
-
-### 企业内网离线交付
-
-客户环境不能直连 GitHub / GHCR 时，可以在可联网环境先拉取官方镜像并导出离线包：
-
-```bash
-docker pull ghcr.io/flagify-com/unimcpsim:sha-8ff8e19
-
-docker save ghcr.io/flagify-com/unimcpsim:sha-8ff8e19 \
-  | gzip > unimcpsim-sha-8ff8e19.tar.gz
-
-sha256sum unimcpsim-sha-8ff8e19.tar.gz > SHA256SUMS
-```
-
-将 `unimcpsim-sha-8ff8e19.tar.gz` 和 `SHA256SUMS` 传入内网后：
-
-```bash
-sha256sum -c SHA256SUMS
-gunzip -c unimcpsim-sha-8ff8e19.tar.gz | docker load
-
-docker tag ghcr.io/flagify-com/unimcpsim:sha-8ff8e19 unimcpsim:sha-8ff8e19
-```
-
-内网部署示例：
-
-```bash
-docker run -d --name unimcpsim \
-  --restart unless-stopped \
-  -p 9090:9090 \
-  -p 9091:9091 \
-  -v /opt/unimcpsim/data:/app/data \
-  -v /opt/unimcpsim/logs:/app/logs \
-  -e TZ=Asia/Shanghai \
-  unimcpsim:sha-8ff8e19
-```
-
-如果客户有 Harbor / Nexus / 私有 Docker Registry，建议将官方镜像同步到内网镜像仓库，再由客户服务器从内网仓库拉取：
-
-```bash
-docker tag ghcr.io/flagify-com/unimcpsim:sha-8ff8e19 \
-  harbor.example.com/security/unimcpsim:sha-8ff8e19
-
-docker push harbor.example.com/security/unimcpsim:sha-8ff8e19
-```
-
-### 内网/国内环境构建
-
-Dockerfile 支持构建参数，可使用国内镜像源或复用已有基础镜像加速构建：
-
-```bash
-docker build \
-  --build-arg USE_CHINA_MIRRORS=true \
-  --build-arg PYTHON_IMAGE=python:3.11-slim \
-  -t unimcpsim:local .
-
-# 如果内网已有基础镜像，也可以复用：
-docker build \
-  --build-arg USE_CHINA_MIRRORS=true \
-  --build-arg PYTHON_IMAGE=legacy_client-backend:latest \
-  -t unimcpsim:local .
-```
-
-## 🧪 功能验证测试
-
-### 1. 测试核心功能
-
-打开新终端，运行功能测试：
-
-```bash
-cd UniMCPSim
-source venv/bin/activate
-unset HTTPS_PROXY && unset HTTP_PROXY
-
-# 运行核心功能测试
-python tests/simple_test.py
-```
-
-期望输出：
-```
-############################################################
-# UniMCPSim 功能验证测试
-############################################################
-
-============================================================
-测试应用列表功能
-============================================================
-✅ 找到 9 个已启用的应用:
-   - VirusTotal威胁情报 (/Security/VirusTotal)
-   - 微步在线威胁情报 (/Security/ThreatBook)
-   - 青藤云HIDS (/Security/QingTengHIDS)
-   - 企业微信 (/IM/WeChat)
-   - 腾讯会议 (/Meeting/TencentMeeting)
-   - Jira工单系统 (/Ticket/Jira)
-   - 华为交换机 (/Network/HuaweiSwitch)
-   - Cisco路由器 (/Network/CiscoRouter)
-   - 深信服防火墙 (/Firewall/Sangfor)
-
-============================================================
-UniMCPSim 核心功能测试
-============================================================
-✅ 使用Token: dbb02af0...a525
-
-测试 1: 企业微信发送消息 ✅ 成功
-测试 2: VirusTotal IP扫描 ✅ 成功
-测试 3: Jira创建工单 ✅ 成功
-测试 4: 深信服防火墙封禁IP ✅ 成功
-测试 5: 华为交换机查看接口 ✅ 成功
-
-============================================================
-测试总结
-============================================================
-🎉 所有测试通过!
-```
-
-### 2. Web管理后台验证
-
-浏览器访问：http://localhost:9091/admin/
-
-- 用户名：`admin`
-- 密码：`admin123`
-
-可以查看：
-- 📊 系统概览
-- 🔧 应用管理
-- 🎫 Token管理
-- 📋 审计日志
-
-### 3. API接口测试
-
-```bash
-# 获取Demo Token - 方法1：从管理后台复制
-# 访问 http://localhost:9091/admin/tokens 复制Demo Token
-
-# 获取Demo Token - 方法2：使用脚本
-TOKEN=$(python -c "
-import sys
-sys.path.append('.')
-from models import db_manager, Token
-session = db_manager.get_session()
-try:
-    demo_token = session.query(Token).filter_by(name='Demo Token').first()
-    if demo_token:
-        print(demo_token.token)
-finally:
-    session.close()
-")
-
-# 测试企业微信发送消息
-curl "http://localhost:9090/IM/WeChat?token=$TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "action": "send_text_message",
-    "parameters": {
-      "to_user": "test_user",
-      "content": "Hello from UniMCPSim!"
-    }
-  }'
-```
-
-## 🔧 配置说明
-
-### 预置模拟器列表
-
-系统预置了以下9个产品模拟器：
-
-| 分类 | 产品名称 | 路径 | 功能描述 |
-|------|----------|------|----------|
-| Security | VirusTotal威胁情报 | `/Security/VirusTotal` | IP/域名威胁检测 |
-| Security | 微步在线威胁情报 | `/Security/ThreatBook` | 威胁情报查询 |
-| Security | 青藤云HIDS | `/Security/QingTengHIDS` | 主机入侵检测 |
-| IM | 企业微信 | `/IM/WeChat` | 企业即时通讯 |
-| Meeting | 腾讯会议 | `/Meeting/TencentMeeting` | 视频会议管理 |
-| Ticket | Jira工单系统 | `/Ticket/Jira` | 工单管理 |
-| Network | 华为交换机 | `/Network/HuaweiSwitch` | 网络设备管理 |
-| Network | Cisco路由器 | `/Network/CiscoRouter` | 路由器配置 |
-| Firewall | 深信服防火墙 | `/Firewall/Sangfor` | 防火墙策略管理 |
-
-### API使用示例
-
-#### 企业微信发送消息示例
-```bash
-# 获取Demo Token (在管理后台获取或使用脚本)
-TOKEN="demo-token-here"
-
-# 直接调用企业微信API端点
-curl "http://localhost:9090/IM/WeChat?token=$TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "action": "send_text_message",
-    "parameters": {
-      "to_user": "test_user",
-      "content": "Hello from UniMCPSim!"
-    }
-  }'
-```
-
-#### 其他产品示例
-
-**VirusTotal IP扫描**
-```bash
-curl "http://localhost:9090/Security/VirusTotal?token=$TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "action": "scan_ip",
-    "parameters": {
-      "ip": "8.8.8.8"
-    }
-  }'
-```
-
-**Jira创建工单**
-```bash
-curl "http://localhost:9090/Ticket/Jira?token=$TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "action": "create_issue",
-    "parameters": {
-      "project_key": "TEST",
-      "issue_type": "Task",
-      "summary": "测试工单",
-      "description": "这是一个测试工单",
-      "priority": "High"
-    }
-  }'
-```
-
-**深信服防火墙封禁IP**
-```bash
-curl "http://localhost:9090/Firewall/Sangfor?token=$TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "action": "block_ip_address",
-    "parameters": {
-      "ip_address": "192.0.2.100",
-      "reason": "可疑活动"
-    }
-  }'
-```
-
-## 📚 MCP客户端接入指南
-
-### Cherry Studio 集成示例
-
-UniMCPSim 完美支持 Cherry Studio 等 MCP 客户端，以下是详细的集成步骤：
-
-#### 1. 在 Cherry Studio 中创建 MCP 服务器
-
-![创建MCP服务器](docs/images/screenshots/create-mcp-sever-in-cherry-studio.jpg)
-
-在 Cherry Studio 中：
-1. 打开设置页面
-2. 选择 "MCP 服务器" 选项
-3. 点击 "添加新服务器"
-
-#### 2. 配置 UniMCPSim 服务器
-
-配置参数：
-- **服务器名称**: UniMCPSim
-- **服务器地址**: `http://localhost:9090/{Category}/{Product}?token={your-token}`
-- **协议**: HTTP
-- **认证**: Token认证
-
-示例配置：
-- 企业微信: `http://localhost:9090/IM/WeChat?token=your-demo-token`
-- 威胁情报: `http://localhost:9090/Security/VirusTotal?token=your-demo-token`
-
-#### 3. 查看可用工具列表
-
-![MCP工具列表](docs/images/screenshots/mcp-server-tool-list-in-Cherry-Studio.jpg)
-
-配置成功后，Cherry Studio 会自动识别 UniMCPSim 提供的所有工具：
-- ✅ 企业微信消息发送
-- ✅ 威胁情报查询
-- ✅ 工单管理
-- ✅ 网络设备控制
-- ✅ 防火墙策略管理
-
-#### 4. 在对话中使用 MCP 工具
-
-![使用MCP工具](docs/images/screenshots/use-mcp-server-in-Cherry-Studio.jpg)
-
-在 Cherry Studio 的对话界面中：
-1. 自然语言描述需求
-2. AI自动选择合适的工具
-3. 执行具体操作
-4. 获取真实的模拟响应
-
-### MCP Playground 测试工具 ⭐ NEW v2.9.0
-
-UniMCPSim v2.9.0 新增 MCP Playground 功能，无需外部客户端即可直接在 Web 界面中测试 MCP Server。
-
-![MCP Playground](docs/images/screenshots/mcp-server-playground.png)
-
-#### 功能特点
-
-- **可视化配置**: 通过 JSON 编辑器配置任意 MCP Server
-- **实时连接测试**: 一键测试连接并查看可用工具列表
-- **AI 对话交互**: 通过自然语言与大模型对话，自动调用 MCP 工具
-- **工具调用可视化**: 实时显示工具调用过程和返回结果
-- **自定义系统提示词**: 可编辑系统提示词控制 AI 行为
-
-#### 使用方法
-
-1. 登录管理后台，点击导航栏的"MCP Playground"
-2. 在左侧配置区粘贴 MCP Server 配置（JSON 格式）
-3. 点击"测试连接"验证配置并获取工具列表
-4. 在右侧对话区输入指令，AI 将自动调用相应的 MCP 工具
-
-#### MCP 配置示例
+在「应用管理」中点击「MCP配置」，将占位符换成刚才授权的 Token。以下示例适用于使用 `baseUrl` 的 Playground 配置。外部客户端应选择支持 Legacy 握手的 Streamable HTTP 连接，并按其配置格式填写同一产品地址。
 
 ```json
 {
   "mcpServers": {
-    "QAXFW": {
-      "name": "奇安信防火墙",
+    "wework": {
+      "name": "腾讯企业微信模拟器",
       "type": "streamableHttp",
-      "description": "奇安信防火墙MCP服务",
-      "isActive": true,
-      "baseUrl": "http://127.0.0.1:9090/Firewall/QAXFW?token=YOUR_TOKEN_HERE"
+      "baseUrl": "http://127.0.0.1:9090/IM/WeWork?token=YOUR_TOKEN_HERE"
     }
   }
 }
 ```
 
-#### 适用场景
+在 Playground 点击「测试连接」，应看到 `send_plain_text_message` 和 `send_markdown_message`。服务运行在其他机器或容器时，请使用客户端可达的地址。
 
-- 🔧 快速验证新建的 MCP Server 是否正常工作
-- 🧪 测试 MCP 工具的参数和返回值
-- 📚 学习和了解 MCP 协议的工作方式
-- 🔍 调试 MCP 工具调用问题
+### 用 curl 验证握手和调用
 
-## 🛠️ 管理后台使用指南
+在 Bash 中执行以下命令。输入 Token 时终端不回显。初始化响应以 SSE 返回，后续请求沿用响应头里的 `mcp-session-id`。
 
-### Web管理界面功能
-
-1. **登录系统**
-   - 访问 http://localhost:9091/admin/
-   - 使用默认账号登录（admin / admin123）
-
-2. **仪表板**
-   - 查看系统运行状态和统计信息
-   - 监控应用数量、Token数量、今日调用量
-   - 显示系统启动时间和健康状态
-
-3. **应用管理** ⭐ 增强功能
-   - 查看所有可用应用列表
-   - 创建新的应用模拟器
-   - 编辑应用配置和动作定义
-   - **点击应用名称查看详细信息**：完整的应用信息和动作列表
-   - **一键生成MCP配置**：自动生成标准MCP客户端配置，支持复制到Cherry Studio、Claude Desktop或Cline
-   - **配置导入导出** (v2.8.0)：
-     - 📤 **导出**：支持导出全部应用或选择性导出指定应用，自动生成时间戳文件名
-     - 📥 **导入**：从JSON文件导入应用配置，导入前预览新建/覆盖应用列表
-     - 自动识别同名应用（按category+name匹配）并直接覆盖
-     - 完整的JSON格式验证和友好错误提示
-     - 导入成功后提醒手动设置Token权限
-   - 使用AI自动生成动作定义
-
-4. **Token管理** ⭐ 增强功能
-   - 创建新的访问Token
-   - **可视化权限管理**：通过模态框查看和编辑Token权限
-   - **批量权限设置**：全选/取消全选功能，快速配置应用访问权限
-   - 查看Token使用记录和授权应用数量
-   - 启用/禁用Token
-
-5. **提示词管理**
-   - 管理AI生成提示词模板
-   - 自定义动作生成和响应模拟模板
-   - 支持系统变量（app_name, action_name等）
-
-6. **审计日志**
-   - 查看所有API调用记录
-   - 监控系统使用情况
-   - 追踪操作历史
-
-7. **账户管理**
-   - 修改管理员密码
-   - 安全退出
-
-#### 创建新应用示例
-
-以下是在管理后台创建新应用的截图示例：
-
-![创建安恒扫描器应用](docs/images/screenshots/crate-app-anheng-scanner.jpg)
-*创建安恒网络安全扫描器应用*
-
-![创建微步威胁情报应用](docs/images/screenshots/create-app-threatbook.jpg)
-*创建微步在线威胁情报应用*
-
-通过Web界面可以轻松：
-- 📝 填写应用基本信息
-- 🔧 配置API动作定义
-- 🤖 使用AI自动生成动作
-- ✅ 实时验证配置
-
-3. **Token管理**
-   - 创建新的访问Token
-   - 配置Token权限
-   - 查看Token使用记录
-
-4. **审计日志**
-   - 查看所有API调用记录
-   - 监控系统使用情况
-
-### 添加新的模拟器
-
-#### 通过Web管理界面添加（推荐）
-
-1. 访问 http://localhost:9091/admin/
-2. 登录管理后台
-3. 进入"应用管理"页面
-4. 点击"创建新应用"按钮
-5. 填写应用信息：
-   - 应用名称（英文）
-   - 显示名称（中文）
-   - 分类
-   - 描述
-6. 配置动作定义或使用AI自动生成
-
-#### 动作定义格式
-
-在创建应用时，动作定义使用以下JSON格式：
-
-```json
-[
-  {
-    "name": "your_action",
-    "display_name": "动作显示名称",
-    "description": "动作描述",
-    "parameters": [
-      {
-        "key": "param_name",
-        "type": "String",
-        "required": true,
-        "description": "参数描述"
-      }
-    ]
+```bash
+(
+  set -eu
+  read -rsp '请输入已授权的 Token ' TOKEN
+  echo
+  url="http://127.0.0.1:9090/IM/WeWork?token=$TOKEN"
+  headers=$(mktemp)
+  trap 'rm -f "$headers"' EXIT
+  post_mcp() {
+    curl -fsS "$url" -H 'Content-Type: application/json' \
+      -H 'Accept: application/json, text/event-stream' "$@"
   }
-]
-```
-
-#### 访问新的模拟器
-
-创建完成后，即可通过以下URL访问：
-```
-http://localhost:9090/{Category}/{ProductName}?token=<your-token>
-```
-
-## 🎯 MCP协议详细使用说明
-
-### MCP服务器地址
-
-#### 产品特定端点（推荐）
-
-**URL格式**: `http://localhost:9090/<Category>/<Product>?token=<your-token>`
-
-**示例端点**:
-- 企业微信: `http://localhost:9090/IM/WeChat?token=<your-token>`
-- 华为交换机: `http://localhost:9090/Network/HuaweiSwitch?token=<your-token>`
-- 深信服防火墙: `http://localhost:9090/Firewall/Sangfor?token=<your-token>`
-
-### 完整MCP使用示例
-
-#### 步骤1：初始化MCP连接
-
-```bash
-curl -X POST "http://localhost:9090/IM/WeChat?token=YOUR_TOKEN_HERE" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -d '{
-    "jsonrpc": "2.0",
-    "method": "initialize",
-    "params": {
-      "protocolVersion": "0.1.0",
-      "capabilities": {},
-      "clientInfo": {
-        "name": "demo-client",
-        "version": "1.0.0"
-      }
-    },
-    "id": 1
-  }' \
-  -D headers.txt
-```
-
-**响应示例**:
-```
-event: message
-data: {
-  "jsonrpc": "2.0",
-  "id": 1,
-  "result": {
-    "protocolVersion": "2025-06-18",
-    "capabilities": {
-      "experimental": {},
-      "prompts": {"listChanged": true},
-      "resources": {"subscribe": false, "listChanged": true},
-      "tools": {"listChanged": true}
-    },
-    "serverInfo": {
-      "name": "UniMCPSim",
-      "version": "1.0.0"
-    },
-    "instructions": "Universal MCP Simulator - 通用MCP模拟器，可动态模拟各种产品的API接口"
-  }
-}
-```
-
-**重要**: 从响应头中提取`mcp-session-id`：
-```bash
-session_id=$(grep -i 'mcp-session-id:' headers.txt | tr -d '\r' | cut -d' ' -f2-)
-echo "会话ID: $session_id"
-```
-
-#### 步骤2：企业微信发送消息示例
-
-```bash
-# 使用提取的会话ID
-curl -X POST "http://localhost:9090/IM/WeChat?token=YOUR_TOKEN_HERE" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "mcp-session-id: $session_id" \
-  -d '{
-    "jsonrpc": "2.0",
-    "method": "tools/call",
-    "params": {
-      "name": "execute_action",
-      "arguments": {
-        "token": "YOUR_TOKEN_HERE",
-        "category": "IM",
-        "product": "WeChat",
-        "action": "send_message",
-        "parameters": {
-          "to_user": "zhang.san",
-          "text": "项目会议将于明天下午2点在A会议室举行，请准时参加。"
-        }
-      }
-    },
-    "id": 2
+  post_mcp -D "$headers" -d '{
+    "jsonrpc":"2.0","id":1,"method":"initialize",
+    "params":{"protocolVersion":"2025-06-18","capabilities":{},
+              "clientInfo":{"name":"curl-demo","version":"1.0"}}
   }'
+  sid=$(awk 'tolower($1)=="mcp-session-id:" {print $2}' "$headers" | tr -d '\r')
+  test -n "$sid" || { echo "未收到会话 ID" >&2; exit 1; }
+  post_mcp -H "mcp-session-id: $sid" -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+  post_mcp -H "mcp-session-id: $sid" -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+  post_mcp -H "mcp-session-id: $sid" -d '{
+    "jsonrpc":"2.0","id":3,"method":"tools/call",
+    "params":{"name":"send_plain_text_message","arguments":{"message_content":"联调测试"}}
+  }'
+)
 ```
 
-### Python客户端示例
+`tools/call` 直接使用列表里的动作名和参数。示例只模拟发送消息，返回值不能证明真实群聊已收到消息。若启用模型，调用可能向配置的模型服务发送参数并产生费用。
 
-```python
-import asyncio
-import httpx
-import json
+| 现象 | 先检查 |
+| --- | --- |
+| HTTP 401 / 403 | URL 是否带 `token`，Token 是否启用并授权当前应用 |
+| HTTP 404 | 产品路径的大小写及应用启用状态 |
+| HTTP 400 或 JSON-RPC 错误 | `Content-Type`、JSON 格式、方法名及 `tools/list` 返回的参数定义 |
+| 工具可见但生成失败 | 在「大模型配置」测试连接，核对活跃配置、流式选项和审计日志 |
 
-class UniMCPSimClient:
-    def __init__(self, base_url="http://localhost:9090", token=None, product_path=None):
-        self.base_url = base_url
-        self.token = token
-        self.product_path = product_path  # 例如: "IM/WeChat"
-        self.session_id = None
+## 系统架构
 
-    @property
-    def endpoint_url(self):
-        """获取完整的端点URL"""
-        if self.product_path:
-            return f"{self.base_url}/{self.product_path}"
-        else:
-            return f"{self.base_url}/mcp"
+![左侧为默认的 Flask 双服务，右侧为独立 SDK PoC 在同一产品地址上的 Legacy 和 Modern 分流](docs/images/diagrams/technical-architecture.svg)
 
-    async def initialize(self):
-        """初始化MCP连接"""
-        async with httpx.AsyncClient() as client:
-            payload = {
-                "jsonrpc": "2.0",
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "0.1.0",
-                    "capabilities": {},
-                    "clientInfo": {"name": "python-client", "version": "1.0.0"}
-                },
-                "id": 1
-            }
+[查看 PNG](docs/images/diagrams/technical-architecture.png) · [架构说明](docs/architecture.md)
 
-            response = await client.post(
-                f"{self.endpoint_url}?token={self.token}",
-                json=payload,
-                headers={
-                    "Content-Type": "application/json",
-                    "Accept": "application/json, text/event-stream"
-                }
-            )
+- **MCP 服务**由 [mcp_server.py](mcp_server.py) 的 Flask 路由处理产品请求，手写 JSON-RPC 分派。`tools/list` 将当前应用的动作转换成工具和输入 Schema。`tools/call` 校验权限及必填参数，再由 [模拟响应生成器](ai_generator.py) 生成结果并记录审计信息。
+- **管理后台**由 [admin_server.py](admin_server.py) 提供，使用 Flask 登录会话。两个服务通过 SQLAlchemy 共享 `data/unimcp.db` 中的应用、权限、提示词、模型配置和日志。MCP 会话保存在服务进程内。
+- **双时代 PoC** 使用官方 Python MCP SDK 2.x 低层 `Server`、内存应用和异步模拟生成器。默认启动脚本不会启动它。PoC 测试不访问生产数据库、模型或密钥。
 
-            # 提取会话ID
-            self.session_id = response.headers.get('mcp-session-id')
-            return response.status_code == 200
+## 配置
 
-    async def execute_action(self, category, product, action, parameters):
-        """执行模拟器动作"""
-        if not self.session_id:
-            raise Exception("请先调用initialize()初始化连接")
+### Web 管理界面
 
-        async with httpx.AsyncClient() as client:
-            payload = {
-                "jsonrpc": "2.0",
-                "method": "tools/call",
-                "params": {
-                    "name": "execute_action",
-                    "arguments": {
-                        "token": self.token,
-                        "category": category,
-                        "product": product,
-                        "action": action,
-                        "parameters": parameters
-                    }
-                },
-                "id": 2
-            }
+在「应用管理」填写分类、英文名和显示名称，手工编写动作或使用 AI 生成。保存后点应用名检查参数，再到「Token 管理」手动绑定权限。导入 JSON 前先导出备份，确认预览中的覆盖项。新应用需要单独授权。
 
-            response = await client.post(
-                f"{self.endpoint_url}?token={self.token}",
-                json=payload,
-                headers={
-                    "Content-Type": "application/json",
-                    "Accept": "application/json, text/event-stream",
-                    "mcp-session-id": self.session_id
-                }
-            )
+「提示词管理」可调整动作生成和响应模拟模板。「MCP Playground」可测试连接、列出工具，并在配置模型后通过对话调试调用。
 
-            return response.text
+### 环境变量配置
 
-# 使用示例
-async def main():
-    # 使用产品特定端点（推荐）
-    client = UniMCPSimClient(
-        token="YOUR_TOKEN_HERE",
-        product_path="IM/WeChat"
-    )
+在「大模型配置」中填写兼容 OpenAI API 的服务地址、模型和密钥，测试连接后保存并激活。可保存多组配置，切换后无需重启。**数据库中的有效模型配置优先**，缺少配置时使用环境变量或项目根目录的 `.env`。
 
-    # 初始化连接
-    if await client.initialize():
-        print("✅ MCP连接初始化成功")
+![后台的多模型配置与激活选项](docs/images/screenshots/multi-llm-settings.jpg)
 
-        # 企业微信发送消息
-        result = await client.execute_action(
-            category="IM",
-            product="WeChat",
-            action="send_message",
-            parameters={
-                "to_user": "zhang.san",
-                "text": "Python客户端测试消息"
-            }
-        )
-        print("发送消息结果:", result)
-    else:
-        print("❌ MCP连接初始化失败")
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `MCP_SERVER_PORT` / `ADMIN_SERVER_PORT` | `9090` / `9091` | 源码启动的服务端口。Compose 在文件中指定容器端口和映射 |
+| `OPENAI_API_BASE_URL` | `https://api.openai.com/v1` | OpenAI 兼容接口地址 |
+| `OPENAI_API_KEY` | 未设置 | 仅在本地或后台设置，勿提交 |
+| `OPENAI_MODEL` | `gpt-4o-mini` | 替换为服务支持的模型名 |
+| `OPENAI_ENABLE_THINKING` / `OPENAI_STREAM` | 均为 `false` | 默认关闭思考输出，模型要求流式调用时启用 Stream |
+| `DEBUG` / `LOG_DIR` | `false` / `logs` | 调试日志可能包含请求、凭据和提示词 |
 
-# 运行示例
-if __name__ == "__main__":
-    asyncio.run(main())
-```
+Legacy 产品地址为 `/<Category>/<Product>?token=<token>`。跨主机使用 HTTPS，避免在代理日志、截图和问题报告中保留查询串、会话头或模型密钥。模拟数据仅供测试。
 
-## 🧪 测试
+## 预置模拟器
 
-### 核心功能测试
+[初始化脚本](init_simulators.py) 在应用表为空时导入 **10 个应用、38 个动作**。已有应用时跳过导入。下表按源码顺序列出，每行选一个可在 `tools/list` 中核对的动作。
+
+| 应用 | 产品路径 | 动作数 | 示例动作 |
+| --- | --- | ---: | --- |
+| 青藤云 HIDS | `/HIDS/QingTengYun-HIDS` | 5 | `get_host_id_from_ip` |
+| 腾讯会议 | `/Meeting/TencentMeeting` | 2 | `create_instant_meeting` |
+| Jira 工单系统 | `/Ticket/Jira` | 5 | `create_issue` |
+| 华为交换机 | `/Network/HuaweiSwitch` | 10 | `display_interface_brief` |
+| Cisco 3750 交换机 | `/Network/Cisco3750` | 4 | `show_version` |
+| Windows LDAP Client | `/IT/LDAP` | 3 | `query_ad_user_info` |
+| CMDB 资产管理系统 | `/IT/cmdb` | 2 | `query_ip_environment_info` |
+| 华为 USG 防火墙 | `/Firewall/USGFirewall` | 2 | `block_ip_address` |
+| 微步在线威胁情报 | `/ThreatIntelligence/Threatbook` | 3 | `query_ip_threat_intel` |
+| 腾讯企业微信 | `/IM/WeWork` | 2 | `send_plain_text_message` |
+
+## 协议兼容与迁移
+
+### 如何选择入口
+
+| 入口 | 客户端开场 | 已验证范围 |
+| --- | --- | --- |
+| 默认服务 `9090` | `initialize`，收到 `mcp-session-id` 后继续调用 | Legacy 握手固定返回 `2025-06-18` |
+| 独立 PoC 的 Legacy 路径 | 同一产品 URL 上以 `initialize` 开场，由 SDK 管理会话 | `2024-11-05`、`2025-06-18`、`2025-11-25` |
+| 独立 PoC 的 Modern 路径 | 同一产品 URL 上声明 `2026-07-28`，可直接发现、列出或调用工具 | 无状态请求，不创建 MCP 会话 |
+
+[官方 SDK 的兼容说明](https://py.sdk.modelcontextprotocol.io/run/legacy-clients/) 区分 Legacy、Modern 和同时服务两者的 Dual-era。PoC 以请求版本头及开场报文分流，校验头与正文的一致性。`2024-11-05` 仅覆盖以该版本号发送 HTTP POST 的客户端报文，未验证历史独立 HTTP+SSE 端点。
+
+### 2026-07-28 有哪些变化
+
+以下概括[官方协议变更](https://modelcontextprotocol.io/specification/2026-07-28/changelog)和 [Streamable HTTP 规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)。PoC 的实际覆盖范围见下节。
+
+- **请求独立。** 取消 `initialize` 握手及协议会话。每次请求在 `params._meta` 中声明 `io.modelcontextprotocol/protocolVersion` 和 `io.modelcontextprotocol/clientCapabilities`。服务端必须实现 `server/discover`，客户端可以跳过发现直接调用。
+- **HTTP 路由。** POST 请求带 `MCP-Protocol-Version` 和 `Mcp-Method`。`tools/call` 等具名操作还要带 `Mcp-Name`，与正文一致。
+- **结果与缓存。** 结果用 `resultType` 区分完成和需要补充输入。发现、工具列表等可缓存结果包含 `ttlMs` 和 `cacheScope`。PoC 对发现和列表返回 `0` 和 `private`。
+- **通知和多轮交互。** 通过 `subscriptions/listen` 订阅变更。Tasks 移到官方扩展。多轮往返请求（MRTR）通过 `input_required` 返回输入需求，由客户端补充输入并重试原请求。
+
+### 复验双时代 PoC
+
+从包含 PoC 的工作副本根目录，在独立终端执行。测试直接使用 ASGI 应用，无需启动服务。
 
 ```bash
-# 运行核心功能测试
-python tests/simple_test.py
+cd poc/dual-era-sdk
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip check
+python -m pytest -q
 ```
 
-测试内容包括：
-- ✅ 应用列表功能
-- ✅ 企业微信发送消息
-- ✅ VirusTotal IP扫描
-- ✅ Jira创建工单
-- ✅ 深信服防火墙封禁IP
-- ✅ 华为交换机查看接口
+锁定 `mcp==2.4.1`，同时校验 `mcp-types==2.4.1`。**35 项测试通过**，覆盖 [PoC-01 至 PoC-12 验收矩阵](poc/dual-era-sdk/README.md#验收矩阵)及版本检查。验证内容包括同名工具按应用隔离、Token 权限变更、Legacy 会话并发隔离、Modern 无状态调用、请求头与错误码、JSON/SSE 和异步超时。
 
-### 端到端测试
+PoC 中的 `/Security/VirusTotal` 和 `/Ticketing/Jira` 是内存测试数据。PoC-12 模拟 legacy_client 报文。完整订阅、Tasks、MRTR、真实代理和生产模型调用均不在这次验收结论内。
+
+### 演示联调
+
+`demo.example.com` 演示环境运行 Legacy 版，已与 legacy_client 完成连接测试、实际 `tools/call` 和 Workflow 只读调用。飞书、深信服、VirusTotal 等配置仅在演示部署侧新增。演示侧也配置了企业微信，仓库已有的企业微信预置见 `/IM/WeWork`。这次联调仅验证 Legacy 服务。
+
+### 路线图
+
+1. **协议与引擎解耦**，将 SDK 入口接入数据库中的工具、权限和模拟引擎，统一参数校验与错误映射。
+2. **安全与生成可靠性**，完善日志脱敏、Origin 校验、会话回收、异步取消、超时和失败审计。
+3. **客户端回归**，覆盖 Playground、10 个预置应用、legacy_client 真机及 Legacy / Modern 客户端。
+4. **交付验证**，实测反向代理和 SSE，验证镜像、离线包与回滚流程。完成验收前保留现有生产入口。
+
+## Docker 与离线交付
+
+在当前工作副本构建时可显式传入项目版本，避免将本地预发布构建标记为上游 `latest`。
 
 ```bash
-# 运行端到端测试（需要服务器运行）
-python tests/test_e2e.py
+export UNIMCPSIM_VERSION="$(python3 -c 'from version import get_version; print(get_version())')"
+export UNIMCPSIM_IMAGE="unimcpsim:$UNIMCPSIM_VERSION"
+docker compose up -d --build
+docker compose ps
+docker compose logs -f unimcpsim
 ```
 
-### 一键测试脚本
+[Compose](docker-compose.yml) 挂载 `./data` 和 `./logs`，重建前请备份。上游默认镜像为 `ghcr.io/flagify-com/unimcpsim:latest`。发布工作流在推送 `main`、`v*` 标签或手动触发时运行，推送本功能分支不会发布 RC 镜像。固定提交镜像、内网构建、导出校验和导入步骤见 [Docker 部署指南](docs/docker-deployment.md)。
 
-创建文件 `test_wechat.sh`：
+## 开发与反馈
 
-```bash
-#!/bin/bash
-
-# 设置变量
-MCP_SERVER="http://localhost:9090/IM/WeChat"
-TOKEN="YOUR_TOKEN_HERE"
-
-echo "=== UniMCPSim 企业微信测试 ==="
-
-# 步骤1：初始化连接
-echo "1. 初始化MCP连接..."
-init_response=$(curl -s -X POST "${MCP_SERVER}?token=${TOKEN}" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -d '{
-    "jsonrpc": "2.0",
-    "method": "initialize",
-    "params": {
-      "protocolVersion": "0.1.0",
-      "capabilities": {},
-      "clientInfo": {"name": "test-client", "version": "1.0.0"}
-    },
-    "id": 1
-  }' \
-  -D /tmp/headers.txt)
-
-# 提取会话ID
-session_id=$(grep -i 'mcp-session-id:' /tmp/headers.txt | tr -d '\r' | cut -d' ' -f2-)
-
-if [ -z "$session_id" ]; then
-    echo "❌ 获取会话ID失败"
-    exit 1
-fi
-
-echo "✅ 连接成功，会话ID: $session_id"
-
-# 步骤2：发送消息
-echo ""
-echo "2. 测试企业微信发送消息..."
-msg_response=$(curl -s -X POST "${MCP_SERVER}?token=${TOKEN}" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "mcp-session-id: $session_id" \
-  -d '{
-    "jsonrpc": "2.0",
-    "method": "tools/call",
-    "params": {
-      "name": "execute_action",
-      "arguments": {
-        "token": "'$TOKEN'",
-        "category": "IM",
-        "product": "WeChat",
-        "action": "send_message",
-        "parameters": {
-          "to_user": "test.user",
-          "text": "这是一条测试消息"
-        }
-      }
-    },
-    "id": 2
-  }')
-
-if echo "$msg_response" | grep -q "event: message"; then
-    echo "✅ 消息发送成功"
-    echo "$msg_response" | grep "data:" | sed 's/data: //'
-else
-    echo "❌ 消息发送失败"
-    echo "$msg_response"
-fi
-
-echo ""
-echo "=== 测试完成 ==="
-```
-
-使用方法：
-```bash
-chmod +x test_wechat.sh
-./test_wechat.sh
-```
-
-## 🔍 故障排除
-
-### 常见问题
-
-1. **端口被占用**
-```bash
-# 检查端口占用
-lsof -i :9090
-lsof -i :9091
-
-# 杀死占用进程
-kill -9 <PID>
-```
-
-2. **依赖安装失败**
-```bash
-# 升级pip
-pip install --upgrade pip
-
-# 清除缓存重新安装
-pip cache purge
-pip install -r requirements.txt
-```
-
-3. **数据库错误**
-```bash
-# 完全重置
-rm -rf data/
-mkdir data
-python init_simulators.py
-```
-
-4. **网络代理干扰**
-```bash
-# 确保取消代理设置
-unset HTTPS_PROXY
-unset HTTP_PROXY
-unset http_proxy
-unset https_proxy
-
-# 验证
-echo $HTTPS_PROXY  # 应该为空
-```
-
-### 调试和故障排除
-
-#### 常见错误
-
-1. **HTTP 406 Not Acceptable**
-   - 缺少正确的Accept头
-   - 解决：添加 `Accept: application/json, text/event-stream`
-
-2. **HTTP 400 Bad Request: Missing session ID**
-   - 未先进行initialize或session ID丢失
-   - 解决：先调用initialize方法获取session ID
-
-3. **HTTP 401 Unauthorized**
-   - Token无效或已过期
-   - 解决：检查Token是否正确
-
-4. **工具调用返回error**
-   - 参数不正确或缺少必填参数
-   - 解决：检查API文档确认参数格式
-
-#### 查看详细日志
-
-启动服务器时可以看到详细的请求日志：
-```bash
-python mcp_server.py
-```
-
-#### 获取可用Token
-
-```bash
-# 通过Web管理后台
-curl "http://localhost:9091/admin/api/tokens" -H "Authorization: Bearer <session>"
-
-# 或直接查询数据库
-python -c "
-from models import db_manager, Token
-session = db_manager.get_session()
-tokens = session.query(Token).filter_by(enabled=True).all()
-for token in tokens:
-    print(f'{token.name}: {token.token}')
-session.close()
-"
-```
-
-### 常用操作
-
-#### 重启服务
-```bash
-# 停止服务 (Ctrl+C)
-# 重新启动
-python start_servers.py
-```
-
-#### 重置数据库
-```bash
-# 删除现有数据库
-rm -f data/unimcp.db
-
-# 重新初始化
-python init_simulators.py
-```
-
-## 🎯 成功标志
-
-看到以下输出表示系统运行正常：
-
-1. **服务启动成功**：
-   - MCP服务器运行在9090端口
-   - Web管理后台运行在9091端口
-   - 无错误日志输出
-
-2. **功能测试通过**：
-   - `python tests/simple_test.py` 显示 "🎉 所有测试通过!"
-   - 9个应用模拟器全部可用
-   - Demo Token正常工作
-
-3. **Web界面正常**：
-   - 能够正常登录管理后台
-   - 各个页面加载正常
-   - 数据显示正确
-
-## 🔧 开发说明
-
-### 技术栈
-
-- **后端框架**: FastMCP (MCP服务) + Flask (Web管理)
-- **数据库**: SQLite + SQLAlchemy ORM
-- **AI集成**: OpenAI API
-- **前端**: HTML + CSS + JavaScript (原生)
-- **认证**: JWT Token + 会话管理
-
-### 扩展开发
-
-1. **添加新的MCP工具**
-```python
-@mcp.tool()
-async def your_new_tool(param1: str, param2: int) -> str:
-    """工具描述"""
-    # 实现逻辑
-    return "result"
-```
-
-2. **自定义AI响应模板**
-编辑 `ai_generator.py` 中的响应模板
-
-3. **添加新的Web页面**
-在 `templates/` 目录添加HTML模板，在 `admin_server.py` 添加路由
-
-## 📊 日志系统
-
-UniMCPSim v2.3+ 引入了增强的日志系统，帮助您更好地诊断和监控系统运行。
-
-### 日志文件
-
-所有日志文件存储在 `logs/` 目录（可通过环境变量 `LOG_DIR` 自定义）：
-
-- **`unimcp_all.log`** - 所有日志（INFO及以上级别）
-  - 记录所有成功和失败的请求
-  - 包含基本的调用信息（路径、方法、token前8位等）
-  - 适合日常监控和审计
-
-- **`unimcp_error.log`** - 错误日志
-  - 只记录错误和警告
-  - 快速定位问题
-  - 包含详细的错误堆栈信息
-
-- **`unimcp_debug.log`** - DEBUG详细日志（仅在DEBUG模式下生成）
-  - 记录完整的调用详情
-  - 包含完整token、HTTP headers、完整请求/响应内容
-  - AI调用的完整prompt和response
-  - 数据库操作详情
-  - 仅用于排查复杂问题
-
-### 记录内容
-
-#### 1. MCP Server调用
-```
-2025-09-30 16:05:12 - INFO - MCP Request: POST:tools/list /ThreatIntelligence/Threatbook - SUCCESS
-```
-记录信息：
-- 请求方法和MCP方法名
-- 应用路径
-- Token（默认只记录前8位）
-- 请求参数
-- 是否成功
-- 错误信息（如果失败）
-
-#### 2. AI模型调用
-```
-2025-09-30 16:10:30 - INFO - AI Call: OpenAI/qwen3-max - SUCCESS (duration: 1.23s)
-```
-记录信息：
-- AI提供商和模型
-- 调用耗时
-- Token使用量（prompt_tokens、completion_tokens）
-- DEBUG模式下记录完整的prompt和response
-
-#### 3. 工具调用
-```
-2025-09-30 16:12:15 - INFO - Tool Call: query_ip_threat_intel (app: ThreatIntelligence/Threatbook) - SUCCESS
-```
-记录信息：
-- 工具名称
-- 所属应用
-- 参数
-- 执行结果
-- 错误信息（如果失败）
-
-#### 4. 认证失败
-```
-2025-09-30 16:15:00 - WARNING - Auth Failure: Token required (path: /IM/WeChat, ip: 127.0.0.1)
-```
-记录信息：
-- 失败原因
-- 访问路径
-- 客户端IP
-- Token信息（如有）
-
-### DEBUG模式
-
-启用DEBUG模式可记录更详细的诊断信息：
-
-```bash
-# 在 .env 文件中设置
-DEBUG=true
-LOG_LEVEL=DEBUG
-```
-
-DEBUG模式额外记录：
-- ✅ 完整的API Token（非DEBUG只记录前8位）
-- ✅ 完整的HTTP Headers
-- ✅ 完整的请求和响应内容
-- ✅ AI调用的完整prompt和response
-- ✅ 数据库操作详情
-
-⚠️ **安全提醒**：
-- DEBUG模式会记录敏感信息（token、prompt等），仅在开发和排查问题时启用
-- 生产环境请使用 `DEBUG=false`
-- 日志文件已自动添加到 `.gitignore`，不会被提交到版本控制
-
-### 日志轮转
-
-日志系统自动进行文件轮转：
-- 单个日志文件最大 10MB
-- 保留最近 5 个备份文件
-- 自动压缩和清理旧日志
-
-### 使用场景
-
-1. **监控MCP调用**
-   ```bash
-   # 实时查看所有请求
-   tail -f logs/unimcp_all.log
-
-   # 只看错误
-   tail -f logs/unimcp_error.log
-   ```
-
-2. **排查Cherry Studio调用问题**
-   - 启用DEBUG模式
-   - 查看 `unimcp_debug.log` 中的完整headers和session ID
-   - 确认是否真正调用了MCP Server
-
-3. **诊断AI响应问题**
-   - 启用DEBUG模式
-   - 查看AI调用的完整prompt和response
-   - 检查token使用量和耗时
-
-4. **审计和安全**
-   - 查看认证失败记录
-   - 追踪特定token的使用情况
-   - 监控异常访问模式
-
-## 🤝 贡献
-
-欢迎提交Issue和Pull Request来改进项目！
-
-## 📄 许可证
-
-本项目采用MIT许可证 - 查看 [LICENSE](LICENSE) 文件了解详情
-
-## 📞 支持
-
-如有问题或建议，请：
-- 提交GitHub Issue
-- 联系项目维护者
-
----
-
-**UniMCPSim** - 让API模拟变得简单高效！🚀
-
-现在您可以：
-- 🔌 通过MCP协议连接各种客户端如Cherry Studio
-- 🌐 使用Web界面管理应用和Token
-- 🧪 开发和测试需要多种API的应用
-- 🔧 根据需要添加自定义模拟器
-- 🤖 利用AI智能生成真实的模拟响应
+- [Legacy 测试说明](tests/README.md)介绍 `python tests/run_all_tests.py` 的准备工作。请在隔离环境运行，部分用例需要运行中的服务和可用模型。
+- [提示词模板](docs/prompt_template_system.md) · [版本记录](version.py) · 可在[项目主页](https://github.com/flagify-com/UniMCPSim)的 Issues 中反馈问题。

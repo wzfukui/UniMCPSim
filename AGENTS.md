@@ -13,7 +13,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 ```
 UniMCPSim/
 ├── Core Services
-│   ├── mcp_server.py        # Main MCP server (FastMCP-based, port 9090)
+│   ├── mcp_server.py        # Main MCP server (Flask / JSON-RPC, port 9090)
 │   ├── admin_server.py      # Web admin interface (Flask-based, port 9091)
 │   ├── start_servers.py     # Service launcher script
 │   └── ai_generator.py      # OpenAI integration for response generation
@@ -79,9 +79,9 @@ UniMCPSim/
 ### Pre-configured Simulators (10 Products)
 1. **HIDS**: QingTengYun-HIDS (青藤云HIDS)
 2. **Meeting**: TencentMeeting (腾讯会议)
-3. **Ticketing**: Jira (工单系统)
+3. **Ticket**: Jira (工单系统)
 4. **Network**: HuaweiSwitch (华为交换机), Cisco3750 (思科交换机)
-5. **IT**: LDAP (Windows AD), CMDB (资产管理)
+5. **IT**: LDAP (Windows AD), cmdb (资产管理)
 6. **Firewall**: USGFirewall (华为USG防火墙)
 7. **ThreatIntelligence**: Threatbook (微步在线威胁情报)
 8. **IM**: WeWork (腾讯企业微信)
@@ -399,7 +399,7 @@ LOG_LEVEL=INFO
 
 ## Project Status
 
-Current Version: **v2.12.1**
+当前版本 **v2.13.0-rc.1**（双时代 PoC 预发布，生产入口仍为 Legacy）
 - ✅ Core MCP simulator fully functional
 - ✅ Pre-configured product simulators
 - ✅ AI-enhanced response generation

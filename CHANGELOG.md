@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.13.0-rc.1] - 2026-12-29
+
+### 双时代协议验证（预发布）
+- 新增 [独立 PoC](poc/dual-era-sdk/README.md)，使用官方 Python MCP SDK 低层 Server。锁定 mcp 与 mcp-types 2.4.1 的环境中，35 项测试全部通过，包括 PoC-01 至 PoC-12 和 SDK 版本检查。
+- 同一产品 URL 按请求开场分流，验证 Legacy（2024-11-05、2025-06-18、2025-11-25）握手与 Modern（2026-07-28）无状态请求，覆盖同名工具隔离、Token 权限、会话并发、请求头和错误码。2024-11-05 用例模拟客户端 POST 报文。
+- 梳理 [2026-07-28 协议变化](https://modelcontextprotocol.io/specification/2026-07-28/changelog)。Modern 取消初始化握手和协议会话，改为逐请求声明版本与能力。服务端必须提供 `server/discover`，客户端可直接调用。记录结果类型、缓存提示、订阅、Tasks 扩展与 MRTR 的迁移要求。
+
+### 演示联调与文档
+- Legacy 演示环境 `demo.example.com` 已通过 legacy_client 连接测试、实际 `tools/call` 和 Workflow 只读调用。演示侧新增的飞书、深信服、VirusTotal 等配置未加入仓库预置。
+- 更新 README、架构图、PoC 验收记录及 Docker 使用说明，按初始化脚本核对 10 个预置应用和 38 个动作。统一项目版本及握手中的服务版本。
+
+### 尚未完成
+- 默认服务沿用 v2.12.3 的 Flask / JSON-RPC 逻辑，`protocolVersion` 仍为 `2025-06-18`。双时代 PoC 使用内存数据和模拟生成器，尚未合入生产。后续需完成协议与引擎解耦、安全与生成可靠性改造、客户端回归及交付验证。
+
 ## [2.12.3] - 2026-04-25
 
 ### 新增

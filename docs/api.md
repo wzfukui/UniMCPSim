@@ -1,6 +1,6 @@
 # API 参考文档
 
-本文档详细介绍 UniMCPSim 的 API 接口规范。
+本文介绍默认 Legacy 服务。示例中的 VirusTotal、扫描器等需自行配置。[预置清单](../README.md#预置模拟器)和[可运行示例](../README.md#用-curl-验证握手和调用)见项目主页。[双时代 PoC](../poc/dual-era-sdk/README.md) 独立运行。
 
 ## 目录
 
@@ -36,8 +36,8 @@ curl http://localhost:9090/health
 ```json
 {
   "status": "healthy",
-  "service": "UniMCPSim MCP Server",
-  "version": "2.6.0"
+  "service": "UniMCPSim",
+  "version": "2.13.0-rc.1"
 }
 ```
 
@@ -48,13 +48,15 @@ curl http://localhost:9090/health
 **端点**: `POST /{Category}/{Product}?token={token}`
 
 **URL 参数**:
-- `Category`: 应用分类 (如 Security, IM, Network)
-- `Product`: 产品名称 (如 VirusTotal, WeChat, HuaweiSwitch)
+- `Category`: 应用分类 (如 HIDS, IM, Network)
+- `Product`: 产品名称 (如 QingTengYun-HIDS, WeWork, HuaweiSwitch)
 - `token`: 访问令牌 (必需)
 
 **支持的 MCP 方法**:
 
 #### 2.1 初始化 (initialize)
+
+POST 成功后从 SSE 的 `data:` 行读取 JSON-RPC 响应。记录初始化响应头中的 `mcp-session-id`，在后续请求中携带。以下仅展示消息体。
 
 **请求体**:
 ```json
@@ -62,7 +64,7 @@ curl http://localhost:9090/health
   "jsonrpc": "2.0",
   "method": "initialize",
   "params": {
-    "protocolVersion": "2024-11-05",
+    "protocolVersion": "2025-06-18",
     "capabilities": {},
     "clientInfo": {
       "name": "test-client",
@@ -78,7 +80,7 @@ curl http://localhost:9090/health
 {
   "jsonrpc": "2.0",
   "result": {
-    "protocolVersion": "2024-11-05",
+    "protocolVersion": "2025-06-18",
     "capabilities": {
       "tools": {},
       "resources": {},
@@ -86,7 +88,7 @@ curl http://localhost:9090/health
     },
     "serverInfo": {
       "name": "UniMCPSim",
-      "version": "2.6.0"
+      "version": "2.13.0-rc.1"
     }
   },
   "id": 1
@@ -168,86 +170,13 @@ curl http://localhost:9090/health
 }
 ```
 
-#### 2.4 列出资源 (resources/list)
+#### 2.4 其他方法
 
-**请求体**:
-```json
-{
-  "jsonrpc": "2.0",
-  "method": "resources/list",
-  "id": 1
-}
-```
-
-**响应**:
-```json
-{
-  "jsonrpc": "2.0",
-  "result": {
-    "resources": [
-      {
-        "uri": "unimcpsim://Security/VirusTotal/status",
-        "name": "服务状态",
-        "description": "获取VirusTotal服务的当前状态",
-        "mimeType": "application/json"
-      }
-    ]
-  },
-  "id": 1
-}
-```
-
-#### 2.5 列出提示词 (prompts/list)
-
-**请求体**:
-```json
-{
-  "jsonrpc": "2.0",
-  "method": "prompts/list",
-  "id": 1
-}
-```
-
-**响应**:
-```json
-{
-  "jsonrpc": "2.0",
-  "result": {
-    "prompts": [
-      {
-        "name": "security_scan",
-        "description": "执行安全扫描任务",
-        "arguments": [
-          {
-            "name": "target",
-            "description": "扫描目标",
-            "required": true
-          }
-        ]
-      }
-    ]
-  },
-  "id": 1
-}
-```
+当前产品入口还处理 `ping` 和 `notifications/initialized`。虽然握手能力中列出资源和提示词，分派函数尚未实现 `resources/list` 和 `prompts/list`。未实现的方法返回 JSON-RPC 错误 `-32601`。
 
 ### 完整请求示例
 
-```bash
-curl -X POST "http://localhost:9090/Security/VirusTotal?token=demo-token-123" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "jsonrpc": "2.0",
-    "method": "tools/call",
-    "params": {
-      "name": "query_ip",
-      "arguments": {
-        "ip": "8.8.8.8"
-      }
-    },
-    "id": 1
-  }'
-```
+参见[企业微信握手、工具发现及调用](../README.md#用-curl-验证握手和调用)。
 
 ---
 

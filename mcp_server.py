@@ -177,7 +177,7 @@ def handle_mcp_request(data: dict, session_id: str = None, app_context: dict = N
                 },
                 "serverInfo": {
                     "name": "UniMCPSim",
-                    "version": "1.0.0"
+                    "version": get_version()
                 },
                 "instructions": "Universal MCP Simulator - 通用MCP模拟器，可动态模拟各种产品的API接口"
             }

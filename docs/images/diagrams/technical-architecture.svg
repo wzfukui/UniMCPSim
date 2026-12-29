@@ -1,198 +1,73 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg width="1200" height="900" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <style>
-      .title { font-family: Arial, sans-serif; font-size: 24px; font-weight: bold; text-anchor: middle; }
-      .subtitle { font-family: Arial, sans-serif; font-size: 16px; text-anchor: middle; }
-      .label { font-family: Arial, sans-serif; font-size: 12px; text-anchor: middle; }
-      .small-label { font-family: Arial, sans-serif; font-size: 10px; text-anchor: middle; }
-      .box { fill: #f8f9fa; stroke: #2c3e50; stroke-width: 2; rx: 8; }
-      .client-box { fill: #e3f2fd; stroke: #1976d2; stroke-width: 2; rx: 8; }
-      .server-box { fill: #f3e5f5; stroke: #7b1fa2; stroke-width: 2; rx: 8; }
-      .db-box { fill: #e8f5e8; stroke: #388e3c; stroke-width: 2; rx: 8; }
-      .ai-box { fill: #fff3e0; stroke: #f57c00; stroke-width: 2; rx: 8; }
-      .web-box { fill: #fce4ec; stroke: #c2185b; stroke-width: 2; rx: 8; }
-      .arrow { stroke: #34495e; stroke-width: 2; fill: none; marker-end: url(#arrowhead); }
-      .data-arrow { stroke: #27ae60; stroke-width: 2; fill: none; marker-end: url(#arrowhead); }
-      .auth-arrow { stroke: #e74c3c; stroke-width: 2; fill: none; marker-end: url(#arrowhead); }
-    </style>
-    <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-      <polygon points="0 0, 10 3.5, 0 7" fill="#34495e" />
-    </marker>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="644" viewBox="0 0 1120 644" role="img" aria-labelledby="title desc">
+  <title id="title">UniMCPSim 生产架构与双时代验证</title>
+  <desc id="desc">生产服务使用 Flask 和 SQLite。独立 PoC 在同一产品地址上按请求分流，分别处理 Legacy 握手会话和 Modern 无状态请求。</desc>
+  <style>
+    text { font-family: "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif; fill: #183047; font-size: 18px; text-anchor: middle; }
+    .strong { font-size: 20px; font-weight: bold; }
+    .detail { font-size: 17px; fill: #435a70; }
+    .code { font-family: Menlo,Consolas,monospace; font-size: 16px; }
+    .blue { fill: #15549b; }
+    .green { fill: #06675e; }
+    .left { fill: #fff; stroke: #aec7e6; stroke-width: 1.5; }
+    .right { fill: #fff; stroke: #94cec4; stroke-width: 1.5; }
+    .flow { fill: none; stroke: #506c80; stroke-width: 2.5; stroke-linejoin: round; }
+  </style>
+  <rect width="1120" height="644" rx="18" fill="#fff"/>
+  <rect x="12" y="12" width="536" height="620" rx="18" fill="#eff5fd"/>
+  <rect x="572" y="12" width="536" height="620" rx="18" fill="#eff9f6"/>
 
-  <!-- Title -->
-  <text x="600" y="30" class="title" fill="#2c3e50">UniMCPSim 技术架构图</text>
-  <text x="600" y="55" class="subtitle" fill="#7f8c8d">Universal MCP Simulator Technical Architecture</text>
+  <g id="production">
+    <text x="38" y="58" class="blue" style="font-size:26px;font-weight:bold;text-anchor:start">生产服务 · Legacy</text>
+    <text x="462" y="55" class="blue">默认启动</text>
+    <rect x="36" y="88" width="234" height="74" rx="10" class="left"/>
+    <rect x="290" y="88" width="234" height="74" rx="10" class="left"/>
+    <text x="153" y="119" class="strong">MCP 客户端</text>
+    <text x="153" y="145" class="code">POST · ?token=</text>
+    <text x="407" y="119" class="strong">管理员浏览器</text>
+    <text x="407" y="145" class="code">/admin/</text>
 
-  <!-- Client Layer -->
-  <rect x="50" y="100" width="1100" height="120" class="client-box"/>
-  <text x="600" y="125" class="subtitle" fill="#1976d2">客户端层 (Client Layer)</text>
+    <path class="flow" d="M153 162V201 M146 194L153 201L160 194 M407 162V201 M400 194L407 201L414 194"/>
+    <rect x="36" y="205" width="234" height="146" rx="10" class="left"/>
+    <rect x="290" y="205" width="234" height="146" rx="10" class="left"/>
+    <text x="153" y="240" class="blue" style="font-size:20px;font-weight:bold">MCP 服务 · 9090</text>
+    <text x="153" y="273">Flask · JSON-RPC</text>
+    <text x="153" y="303" class="code">initialize</text>
+    <text x="153" y="329" class="code">mcp-session-id</text>
+    <text x="407" y="240" class="blue" style="font-size:20px;font-weight:bold">管理后台 · 9091</text>
+    <text x="407" y="273">Flask · 管理会话</text>
+    <text x="407" y="303" class="detail">应用与 Token 授权</text>
+    <text x="407" y="329" class="detail">模型配置与审计</text>
 
-  <!-- MCP Clients -->
-  <rect x="80" y="140" width="150" height="60" class="box"/>
-  <text x="155" y="165" class="label" fill="#2c3e50">MCP 客户端</text>
-  <text x="155" y="180" class="small-label" fill="#7f8c8d">Claude Desktop</text>
-  <text x="155" y="195" class="small-label" fill="#7f8c8d">Cline, Continue</text>
+    <path class="flow" d="M153 351V397 M146 390L153 397L160 390 M407 351V397 M400 390L407 397L414 390"/>
+    <rect x="36" y="401" width="488" height="132" rx="10" class="left"/>
+    <text x="280" y="439" class="strong">SQLite · 共享配置与数据</text>
+    <text x="280" y="474">10 个预置应用 · 38 个动作</text>
+    <text x="280" y="505" class="detail">应用权限、提示词、模型配置和审计记录</text>
+    <text x="280" y="573" class="blue" style="font-size:20px;font-weight:bold">握手版本 2025-06-18</text>
+    <text x="280" y="603" class="detail">模拟响应可由 OpenAI 兼容模型生成</text>
+  </g>
 
-  <!-- HTTP Clients -->
-  <rect x="250" y="140" width="150" height="60" class="box"/>
-  <text x="325" y="165" class="label" fill="#2c3e50">HTTP 客户端</text>
-  <text x="325" y="180" class="small-label" fill="#7f8c8d">cURL, Postman</text>
-  <text x="325" y="195" class="small-label" fill="#7f8c8d">API 工具</text>
+  <g id="proof-of-concept">
+    <text x="598" y="58" class="green" style="font-size:26px;font-weight:bold;text-anchor:start">双时代 PoC</text>
+    <text x="1004" y="55" class="green">独立运行</text>
+    <rect x="596" y="88" width="488" height="74" rx="10" class="right"/>
+    <text x="840" y="119" class="strong">同一产品 URL</text>
+    <text x="840" y="145" class="code">/&lt;Category&gt;/&lt;Product&gt;</text>
+    <path class="flow" d="M840 162V201 M833 194L840 201L847 194"/>
+    <rect x="596" y="205" width="488" height="91" rx="10" class="right"/>
+    <text x="840" y="241" class="green" style="font-size:20px;font-weight:bold">Python MCP SDK 2.x · 低层 Server</text>
+    <text x="840" y="273">逐请求鉴权，依据版本头和开场报文分流</text>
 
-  <!-- Web Browser -->
-  <rect x="420" y="140" width="150" height="60" class="box"/>
-  <text x="495" y="165" class="label" fill="#2c3e50">Web 浏览器</text>
-  <text x="495" y="180" class="small-label" fill="#7f8c8d">管理后台</text>
-  <text x="495" y="195" class="small-label" fill="#7f8c8d">Chrome, Firefox</text>
-
-  <!-- Test Clients -->
-  <rect x="590" y="140" width="150" height="60" class="box"/>
-  <text x="665" y="165" class="label" fill="#2c3e50">测试客户端</text>
-  <text x="665" y="180" class="small-label" fill="#7f8c8d">simple_test.py</text>
-  <text x="665" y="195" class="small-label" fill="#7f8c8d">test_e2e.py</text>
-
-  <!-- External Systems -->
-  <rect x="970" y="140" width="150" height="60" class="box"/>
-  <text x="1045" y="165" class="label" fill="#2c3e50">外部系统</text>
-  <text x="1045" y="180" class="small-label" fill="#7f8c8d">CI/CD 集成</text>
-  <text x="1045" y="195" class="small-label" fill="#7f8c8d">自动化测试</text>
-
-  <!-- Application Layer -->
-  <rect x="50" y="270" width="1100" height="220" class="server-box"/>
-  <text x="600" y="295" class="subtitle" fill="#7b1fa2">应用层 (Application Layer)</text>
-
-  <!-- MCP Server -->
-  <rect x="80" y="320" width="200" height="140" class="box"/>
-  <text x="180" y="345" class="label" fill="#2c3e50">MCP 服务器</text>
-  <text x="180" y="360" class="small-label" fill="#7f8c8d">mcp_server.py</text>
-  <text x="180" y="375" class="small-label" fill="#7f8c8d">端口: 9090</text>
-  <text x="120" y="395" class="small-label" fill="#7f8c8d">• FastMCP 框架</text>
-  <text x="120" y="410" class="small-label" fill="#7f8c8d">• MCP 协议支持</text>
-  <text x="120" y="425" class="small-label" fill="#7f8c8d">• 动态工具生成</text>
-  <text x="120" y="440" class="small-label" fill="#7f8c8d">• Token 认证</text>
-
-  <!-- Admin Server -->
-  <rect x="320" y="320" width="200" height="140" class="box"/>
-  <text x="420" y="345" class="label" fill="#2c3e50">管理服务器</text>
-  <text x="420" y="360" class="small-label" fill="#7f8c8d">admin_server.py</text>
-  <text x="420" y="375" class="small-label" fill="#7f8c8d">端口: 9091</text>
-  <text x="360" y="395" class="small-label" fill="#7f8c8d">• Flask 框架</text>
-  <text x="360" y="410" class="small-label" fill="#7f8c8d">• Web 管理界面</text>
-  <text x="360" y="425" class="small-label" fill="#7f8c8d">• 用户认证</text>
-  <text x="360" y="440" class="small-label" fill="#7f8c8d">• 权限管理</text>
-
-  <!-- Product Simulators -->
-  <rect x="560" y="320" width="280" height="140" class="box"/>
-  <text x="700" y="345" class="label" fill="#2c3e50">产品模拟器集合</text>
-  <text x="700" y="360" class="small-label" fill="#7f8c8d">9个预置模拟器</text>
-  <text x="580" y="380" class="small-label" fill="#7f8c8d">安全类: VirusTotal, 微步, 青藤HIDS</text>
-  <text x="580" y="395" class="small-label" fill="#7f8c8d">通讯类: 企业微信, 腾讯会议</text>
-  <text x="580" y="410" class="small-label" fill="#7f8c8d">工单类: Jira</text>
-  <text x="580" y="425" class="small-label" fill="#7f8c8d">网络类: 华为交换机, Cisco路由器</text>
-  <text x="580" y="440" class="small-label" fill="#7f8c8d">防火墙类: 深信服防火墙</text>
-
-  <!-- Start Servers -->
-  <rect x="880" y="320" width="200" height="140" class="box"/>
-  <text x="980" y="345" class="label" fill="#2c3e50">启动脚本</text>
-  <text x="980" y="360" class="small-label" fill="#7f8c8d">start_servers.py</text>
-  <text x="920" y="385" class="small-label" fill="#7f8c8d">• 一键启动服务</text>
-  <text x="920" y="400" class="small-label" fill="#7f8c8d">• 进程管理</text>
-  <text x="920" y="415" class="small-label" fill="#7f8c8d">• 环境检查</text>
-  <text x="920" y="430" class="small-label" fill="#7f8c8d">• 错误处理</text>
-
-  <!-- Service Layer -->
-  <rect x="50" y="540" width="1100" height="160" class="ai-box"/>
-  <text x="600" y="565" class="subtitle" fill="#f57c00">服务层 (Service Layer)</text>
-
-  <!-- AI Generator -->
-  <rect x="80" y="590" width="200" height="80" class="box"/>
-  <text x="180" y="615" class="label" fill="#2c3e50">AI 响应生成器</text>
-  <text x="180" y="630" class="small-label" fill="#7f8c8d">ai_generator.py</text>
-  <text x="120" y="650" class="small-label" fill="#7f8c8d">• OpenAI API 集成</text>
-  <text x="120" y="665" class="small-label" fill="#7f8c8d">• 智能响应生成</text>
-
-  <!-- Auth Utils -->
-  <rect x="320" y="590" width="200" height="80" class="box"/>
-  <text x="420" y="615" class="label" fill="#2c3e50">认证工具</text>
-  <text x="420" y="630" class="small-label" fill="#7f8c8d">auth_utils.py</text>
-  <text x="360" y="650" class="small-label" fill="#7f8c8d">• 密码哈希</text>
-  <text x="360" y="665" class="small-label" fill="#7f8c8d">• JWT Token</text>
-
-  <!-- Models -->
-  <rect x="560" y="590" width="200" height="80" class="box"/>
-  <text x="660" y="615" class="label" fill="#2c3e50">数据模型</text>
-  <text x="660" y="630" class="small-label" fill="#7f8c8d">models.py</text>
-  <text x="600" y="650" class="small-label" fill="#7f8c8d">• SQLAlchemy ORM</text>
-  <text x="600" y="665" class="small-label" fill="#7f8c8d">• 数据库抽象</text>
-
-  <!-- External AI -->
-  <rect x="800" y="590" width="280" height="80" class="box"/>
-  <text x="940" y="615" class="label" fill="#2c3e50">外部AI服务</text>
-  <text x="820" y="635" class="small-label" fill="#7f8c8d">OpenAI API (gpt-4o-mini)</text>
-  <text x="820" y="650" class="small-label" fill="#7f8c8d">• 动作定义生成</text>
-  <text x="820" y="665" class="small-label" fill="#7f8c8d">• 智能响应数据</text>
-
-  <!-- Data Layer -->
-  <rect x="50" y="750" width="1100" height="120" class="db-box"/>
-  <text x="600" y="775" class="subtitle" fill="#388e3c">数据层 (Data Layer)</text>
-
-  <!-- SQLite Database -->
-  <rect x="200" y="800" width="200" height="60" class="box"/>
-  <text x="300" y="825" class="label" fill="#2c3e50">SQLite 数据库</text>
-  <text x="300" y="840" class="small-label" fill="#7f8c8d">data/unimcp.db</text>
-  <text x="300" y="855" class="small-label" fill="#7f8c8d">轻量级存储</text>
-
-  <!-- Static Files -->
-  <rect x="440" y="800" width="150" height="60" class="box"/>
-  <text x="515" y="825" class="label" fill="#2c3e50">静态资源</text>
-  <text x="515" y="840" class="small-label" fill="#7f8c8d">static/css</text>
-  <text x="515" y="855" class="small-label" fill="#7f8c8d">static/js</text>
-
-  <!-- Templates -->
-  <rect x="620" y="800" width="150" height="60" class="box"/>
-  <text x="695" y="825" class="label" fill="#2c3e50">HTML模板</text>
-  <text x="695" y="840" class="small-label" fill="#7f8c8d">templates/</text>
-  <text x="695" y="855" class="small-label" fill="#7f8c8d">Jinja2模板</text>
-
-  <!-- Environment Config -->
-  <rect x="800" y="800" width="150" height="60" class="box"/>
-  <text x="875" y="825" class="label" fill="#2c3e50">环境配置</text>
-  <text x="875" y="840" class="small-label" fill="#7f8c8d">.env 文件</text>
-  <text x="875" y="855" class="small-label" fill="#7f8c8d">API Keys</text>
-
-  <!-- Arrows -->
-
-  <!-- Client to Server arrows -->
-  <line x1="155" y1="220" x2="155" y2="320" class="arrow"/>
-  <line x1="325" y1="220" x2="180" y2="320" class="arrow"/>
-  <line x1="495" y1="220" x2="420" y2="320" class="arrow"/>
-  <line x1="665" y1="220" x2="180" y2="320" class="arrow"/>
-  <line x1="1045" y1="220" x2="180" y2="320" class="arrow"/>
-
-  <!-- Server to Service arrows -->
-  <line x1="180" y1="470" x2="180" y2="590" class="arrow"/>
-  <line x1="420" y1="470" x2="420" y2="590" class="arrow"/>
-  <line x1="700" y1="470" x2="660" y2="590" class="arrow"/>
-
-  <!-- Service to Data arrows -->
-  <line x1="300" y1="680" x2="300" y2="800" class="data-arrow"/>
-  <line x1="420" y1="680" x2="515" y2="800" class="data-arrow"/>
-  <line x1="660" y1="680" x2="695" y2="800" class="data-arrow"/>
-  <line x1="940" y1="680" x2="875" y2="800" class="data-arrow"/>
-
-  <!-- Auth flow -->
-  <line x1="420" y1="590" x2="420" y2="470" class="auth-arrow"/>
-
-  <!-- Legend -->
-  <rect x="50" y="880" width="800" height="15" fill="none" stroke="none"/>
-  <text x="60" y="892" class="small-label" fill="#2c3e50">数据流:</text>
-  <line x1="120" y1="888" x2="140" y2="888" class="arrow"/>
-  <text x="150" y="892" class="small-label" fill="#2c3e50">请求/响应</text>
-  <line x1="230" y1="888" x2="250" y2="888" class="data-arrow"/>
-  <text x="260" y="892" class="small-label" fill="#27ae60">数据访问</text>
-  <line x1="330" y1="888" x2="350" y2="888" class="auth-arrow"/>
-  <text x="360" y="892" class="small-label" fill="#e74c3c">认证授权</text>
-
+    <path class="flow" d="M840 296V345H713V397 M840 345H967V397 M706 390L713 397L720 390 M960 390L967 397L974 390"/>
+    <rect x="596" y="401" width="234" height="132" rx="10" class="right"/>
+    <rect x="850" y="401" width="234" height="132" rx="10" class="right"/>
+    <text x="713" y="436" class="green" style="font-size:20px;font-weight:bold">Legacy · 有会话</text>
+    <text x="713" y="472" class="code">initialize</text>
+    <text x="713" y="505" class="detail">按应用和凭据隔离</text>
+    <text x="967" y="436" class="green" style="font-size:20px;font-weight:bold">Modern · 无状态</text>
+    <text x="967" y="472" class="code">2026-07-28 · _meta</text>
+    <text x="967" y="505" class="detail">可发现或直接调用</text>
+    <text x="840" y="573" class="green" style="font-size:20px;font-weight:bold">内存工具与异步模拟生成器</text>
+    <text x="840" y="603" class="detail">尚未接入生产服务、数据库和模型</text>
+  </g>
 </svg>

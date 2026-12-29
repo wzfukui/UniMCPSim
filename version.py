@@ -3,11 +3,20 @@
 UniMCPSim Version Information
 """
 
-__version__ = "2.12.3"
-__version_info__ = (2, 12, 3)
+__version__ = "2.13.0-rc.1"
+__version_info__ = (2, 13, 0, "rc", 1)
 
 # Version history
 VERSION_HISTORY = {
+    "2.13.0-rc.1": {
+        "date": "2026-12-29",
+        "features": [
+            "双时代 PoC 预发布，默认服务保持 Legacy 协议行为",
+            "官方 Python MCP SDK 2.4.1 独立验证通过 35 项测试，覆盖同一产品地址的握手与无状态请求",
+            "记录 Legacy 演示环境与 legacy_client 的联调结果",
+            "更新预置清单、架构图和迁移路线，生产入口尚未接入双时代 SDK"
+        ]
+    },
     "2.12.3": {
         "date": "2026-04-25",
         "features": [

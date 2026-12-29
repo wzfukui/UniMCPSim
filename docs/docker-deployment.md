@@ -17,28 +17,21 @@
 ## 环境要求
 
 - Docker 20.10+
-- Docker Compose 2.0+（可选，推荐）
+- Docker Compose v2（需支持可选的 env_file 配置）
 - 至少 512MB 可用内存
 - 至少 1GB 可用磁盘空间
 
 ## 快速开始
 
-### 使用 Docker Compose（推荐）
+### 从当前工作副本构建
+
+在仓库根目录执行。v2.13.0-rc.1 启动的仍是 Legacy 服务，独立 PoC 不随服务启动。模型可在管理后台配置，`.env` 可选。
 
 ```bash
-# 1. 克隆代码
-git clone -b feature/oem https://github.com/wzfukui/UniMCPSim.git
-cd UniMCPSim
-
-# 2. 创建环境配置文件
-cp .env.example .env
-# 编辑 .env 文件，填入您的配置
-
-# 3. 启动服务
-docker-compose up -d
-
-# 4. 查看运行状态
-docker-compose ps
+export UNIMCPSIM_VERSION=2.13.0-rc.1
+export UNIMCPSIM_IMAGE="unimcpsim:$UNIMCPSIM_VERSION"
+docker compose up -d --build
+docker compose ps
 ```
 
 服务启动后：
@@ -48,21 +41,21 @@ docker-compose ps
 
 ## 构建镜像
 
-### 标准构建
+### 指定版本和基础镜像
 
 ```bash
-docker build -t unimcpsim:oem .
+docker build --build-arg VERSION=2.13.0-rc.1 -t unimcpsim:2.13.0-rc.1 .
 ```
 
-### 指定版本标签
+内网构建可加 `--build-arg USE_CHINA_MIRRORS=true` 启用国内镜像源，或用 `--build-arg PYTHON_IMAGE=python:3.11-slim` 指定可用基础镜像。构建参数 `VERSION` 写入 OCI 标签，运行时版本来自 `version.py`。
+
+### 使用已发布的上游镜像
 
 ```bash
-docker build -t unimcpsim:2.9.0 .
+docker pull ghcr.io/flagify-com/unimcpsim:latest
 ```
 
-### 构建参数
-
-Dockerfile 已配置中国大陆镜像源（阿里云），如需使用其他镜像源，可修改 Dockerfile 中的相关配置。
+固定部署时将 `latest` 换成已发布的 `sha-<短提交号>` 标签，并核对目标提交。推送功能分支不会自动生成 RC 镜像。若拉取返回 `denied` 或 `unauthorized`，检查包可见性和账户权限。
 
 ## 运行容器
 
@@ -70,16 +63,16 @@ Dockerfile 已配置中国大陆镜像源（阿里云），如需使用其他镜
 
 ```bash
 # 前台运行（查看日志）
-docker-compose up
+docker compose up
 
 # 后台运行
-docker-compose up -d
+docker compose up -d
 
 # 停止服务
-docker-compose down
+docker compose down
 
 # 停止并删除数据卷
-docker-compose down -v
+docker compose down -v
 ```
 
 ### 方式二：Docker Run
@@ -90,7 +83,7 @@ docker run -d \
   --name unimcpsim \
   -p 9090:9090 \
   -p 9091:9091 \
-  unimcpsim:oem
+  unimcpsim:2.13.0-rc.1
 
 # 完整配置运行
 docker run -d \
@@ -100,9 +93,8 @@ docker run -d \
   -p 9091:9091 \
   -v $(pwd)/data:/app/data \
   -v $(pwd)/logs:/app/logs \
-  -v $(pwd)/.env:/app/.env:ro \
   -e TZ=Asia/Shanghai \
-  unimcpsim:oem
+  unimcpsim:2.13.0-rc.1
 ```
 
 ## 配置说明
@@ -122,7 +114,7 @@ docker run -d \
 
 ```env
 # OpenAI 配置（可选，用于 AI 响应生成）
-OPENAI_API_KEY=sk-xxxxxxxxxxxx
+OPENAI_API_KEY=
 OPENAI_MODEL=gpt-4o-mini
 OPENAI_API_BASE_URL=https://api.openai.com/v1
 
@@ -151,7 +143,7 @@ LOG_LEVEL=INFO
 1. **创建数据库**：SQLAlchemy 自动创建 `/app/data/unimcp.db` 及所有表结构
 2. **初始化默认数据**：
    - 创建默认管理员账号 (admin / admin123)
-   - 导入 9 个预置产品模拟器
+   - 应用表为空时导入 10 个预置产品模拟器
    - 生成 Demo Token
 
 无需手动执行任何初始化脚本。
@@ -162,116 +154,44 @@ LOG_LEVEL=INFO
 |------|------|----------|
 | `/app/data` | SQLite 数据库 | **是** |
 | `/app/logs` | 运行日志 | 推荐 |
-| `/app/.env` | 环境配置 | 推荐 |
+| `./.env` | Compose 可选读取的宿主机环境文件 | 可选 |
 
 ### 数据备份
 
-```bash
-# 备份数据库
-docker cp unimcpsim:/app/data/unimcp.db ./backup/
-
-# 备份日志
-docker cp unimcpsim:/app/logs ./backup/
-
-# 完整备份
-docker run --rm \
-  -v unimcpsim_data:/data \
-  -v $(pwd)/backup:/backup \
-  alpine tar czf /backup/unimcpsim-backup.tar.gz /data
-```
-
-### 数据恢复
+默认 Compose 使用宿主机目录挂载。备份时先停止写入，再打包整个数据目录。恢复时先保留现有数据，在停服状态下将备份恢复到同一挂载目录并核对文件权限。
 
 ```bash
-# 恢复数据库
-docker cp ./backup/unimcp.db unimcpsim:/app/data/
-
-# 重启容器使配置生效
-docker restart unimcpsim
+docker compose stop
+tar -czf "unimcpsim-data-$(date +%Y%m%d-%H%M%S).tar.gz" data
+docker compose start
 ```
 
 ## 离线部署
 
-适用于无法访问外网的服务器环境。
+### 1. 导出镜像
 
-### 1. 在联网机器上构建并导出镜像
-
-```bash
-# 构建镜像
-docker build -t unimcpsim:latest .
-
-# 方式一：导出为 tar 文件
-docker save -o unimcpsim-2.9.0.tar unimcpsim:latest
-
-# 方式二：导出并压缩（推荐，体积更小）
-docker save unimcpsim:latest | gzip > unimcpsim-2.9.0.tar.gz
-
-# 查看文件大小（约 200-300MB）
-ls -lh unimcpsim-2.9.0.tar*
-```
-
-### 2. 传输到目标服务器
+先按上文从当前分支构建镜像。使用已发布的上游镜像时，将 `IMAGE` 改为实际拉取的完整镜像名和固定标签，例如 `ghcr.io/flagify-com/unimcpsim:sha-8ff8e19`。
 
 ```bash
-# 使用 scp
-scp unimcpsim-2.9.0.tar.gz user@server:/path/to/
-
-# 或使用其他方式（U盘、内网传输等）
+IMAGE=unimcpsim:2.13.0-rc.1
+docker save "$IMAGE" | gzip > unimcpsim.tar.gz
+sha256sum unimcpsim.tar.gz > SHA256SUMS
 ```
 
-### 3. 在目标服务器导入并运行
+### 2. 在内网校验并启动
+
+将 `unimcpsim.tar.gz`、`SHA256SUMS` 和仓库的 `docker-compose.yml` 一同传入目标目录。macOS 可用 `shasum -a 256` 代替 `sha256sum`。导入时请使用和导出时一致的镜像名。
 
 ```bash
-# 导入镜像（tar 文件）
-docker load -i unimcpsim-2.9.0.tar
-
-# 导入镜像（tar.gz 压缩文件）
-gunzip -c unimcpsim-2.9.0.tar.gz | docker load
-
-# 验证镜像
-docker images | grep unimcpsim
-
-# 运行容器
-docker run -d \
-  --name unimcpsim \
-  --restart unless-stopped \
-  -p 9090:9090 \
-  -p 9091:9091 \
-  -v /data/unimcpsim/data:/app/data \
-  -v /data/unimcpsim/logs:/app/logs \
-  unimcpsim:latest
+set -e
+sha256sum -c SHA256SUMS
+gunzip -c unimcpsim.tar.gz | docker load
+export UNIMCPSIM_IMAGE=unimcpsim:2.13.0-rc.1
+docker compose up -d --no-build --pull never
+docker compose ps
 ```
 
-### 4. 使用 Docker Compose 运行（推荐）
-
-将 `docker-compose.yml` 文件也一并传输到目标服务器：
-
-```bash
-# 创建工作目录
-mkdir -p /data/unimcpsim && cd /data/unimcpsim
-
-# 创建 docker-compose.yml
-cat > docker-compose.yml << 'EOF'
-version: '3.8'
-
-services:
-  unimcpsim:
-    image: unimcpsim:latest
-    container_name: unimcpsim
-    restart: unless-stopped
-    ports:
-      - "9090:9090"
-      - "9091:9091"
-    volumes:
-      - ./data:/app/data
-      - ./logs:/app/logs
-    environment:
-      - TZ=Asia/Shanghai
-EOF
-
-# 启动服务
-docker-compose up -d
-```
+有私有镜像仓库时，也可用 `docker tag` 和 `docker push` 将固定镜像同步到内网，再用 `UNIMCPSIM_IMAGE` 指向内网地址。
 
 ## 常用命令
 
@@ -304,22 +224,22 @@ docker rm unimcpsim
 
 ```bash
 # 启动服务
-docker-compose up -d
+docker compose up -d
 
 # 停止服务
-docker-compose down
+docker compose down
 
 # 查看状态
-docker-compose ps
+docker compose ps
 
 # 查看日志
-docker-compose logs -f
+docker compose logs -f
 
 # 重启服务
-docker-compose restart
+docker compose restart
 
 # 重新构建并启动
-docker-compose up -d --build
+docker compose up -d --build
 ```
 
 ### 健康检查
@@ -380,7 +300,7 @@ sudo chown -R 1000:1000 ./data ./logs
 ```bash
 # 清理构建缓存后重试
 docker builder prune -f
-docker build --no-cache -t unimcpsim:oem .
+docker build --no-cache --build-arg VERSION=2.13.0-rc.1 -t unimcpsim:2.13.0-rc.1 .
 ```
 
 ## 生产环境建议
@@ -464,36 +384,4 @@ services:
 
 ## 版本更新
 
-### 使用 Docker Compose 更新
-
-```bash
-# 拉取最新代码
-git pull origin feature/oem
-
-# 重新构建并启动
-docker-compose up -d --build
-```
-
-### 手动更新
-
-```bash
-# 停止旧容器
-docker stop unimcpsim
-
-# 备份数据
-docker cp unimcpsim:/app/data ./backup/
-
-# 删除旧容器
-docker rm unimcpsim
-
-# 构建新镜像
-docker build -t unimcpsim:oem .
-
-# 启动新容器
-docker run -d \
-  --name unimcpsim \
-  -p 9090:9090 \
-  -p 9091:9091 \
-  -v $(pwd)/backup/data:/app/data \
-  unimcpsim:oem
-```
+先备份 `./data` 并记录正在运行的镜像标签。从源码升级时，在目标版本的工作副本中更新 `UNIMCPSIM_VERSION` 和 `UNIMCPSIM_IMAGE`，再执行 `docker compose up -d --build`。使用离线包时按上文校验、导入并切换标签。升级后检查 `/health` 和后台登录，使用授权的产品地址完成握手及工具列表验证。

@@ -1,41 +1,12 @@
 # UniMCPSim 架构设计
 
-本文档详细介绍 UniMCPSim 的系统架构、核心组件和技术实现。
+默认启动的两个 Flask 服务共用 SQLite。独立的[双时代 PoC](../poc/dual-era-sdk/README.md) 使用内存数据，不在生产调用链中。
 
 ## 系统架构图
 
-![系统架构图](images/diagrams/technical-architecture.svg)
+![Legacy 生产入口和双时代 PoC](images/diagrams/technical-architecture.svg)
 
-## 架构概览
-
-UniMCPSim 采用**双服务器架构**，分别负责 MCP 协议服务和 Web 管理后台：
-
-```
-┌─────────────────────────────────────────────────────────┐
-│                     UniMCPSim                           │
-├─────────────────────────────────────────────────────────┤
-│                                                         │
-│  ┌──────────────┐              ┌──────────────┐       │
-│  │  MCP Server  │              │ Admin Server │       │
-│  │  (FastMCP)   │              │   (Flask)    │       │
-│  │  Port: 9090  │              │  Port: 9091  │       │
-│  └──────┬───────┘              └──────┬───────┘       │
-│         │                             │               │
-│         │         ┌───────────────────┤               │
-│         │         │                   │               │
-│         │    ┌────▼─────┐      ┌─────▼────┐          │
-│         │    │ Database │      │   Auth   │          │
-│         └───►│ (SQLite) │◄─────│  Utils   │          │
-│              └────┬─────┘      └──────────┘          │
-│                   │                                   │
-│              ┌────▼─────┐                            │
-│              │    AI    │                            │
-│              │Generator │                            │
-│              │(OpenAI)  │                            │
-│              └──────────┘                            │
-│                                                       │
-└───────────────────────────────────────────────────────┘
-```
+下文以默认服务为准。[协议兼容与迁移](../README.md#协议兼容与迁移)列出新版协议变更和验证范围。
 
 ## 核心组件
 
@@ -43,23 +14,20 @@ UniMCPSim 采用**双服务器架构**，分别负责 MCP 协议服务和 Web �
 
 **职责**: 提供标准 MCP 协议服务，模拟各种产品的 API 接口
 
-**技术栈**: FastMCP (基于 FastAPI)
+**技术栈**: Flask 路由与手写 JSON-RPC 分派，握手返回 `2025-06-18`
 
 **端口**: 9090 (默认，可通过环境变量配置)
 
 **主要功能**:
-- MCP 协议实现 (initialize, tools/list, tools/call, resources/list, prompts/list)
+- MCP 协议实现 (initialize, notifications/initialized, ping, tools/list, tools/call)
 - 产品专用端点 (`/{Category}/{Product}?token=xxx`)
 - Token 认证和权限验证
 - 动态工具注册和调用
 - AI 响应生成集成
 
-**关键代码路径**:
-```
-mcp_server.py:62-81   # Token验证和应用获取
-mcp_server.py:103-112 # 工具调用处理
-mcp_server.py:134-142 # 资源列表返回
-```
+**请求路径**
+
+产品请求进入 `handle_product_endpoint`，检查应用和 Token 权限后交给 `handle_mcp_request` 分派。`tools/list` 从动作定义生成输入 Schema，`tools/call` 调用 `SimulatorEngine.process_request`。
 
 ### 2. Admin Server (admin_server.py)
 
@@ -304,8 +272,7 @@ _generate_default_response() # 生成默认响应(降级)
 ## 技术栈
 
 ### 后端框架
-- **FastMCP** - MCP 协议实现
-- **Flask** - Web 管理后台
+- **Flask** - Legacy MCP 产品端点和 Web 管理后台
 - **SQLAlchemy** - ORM
 - **bcrypt** - 密码哈希
 - **PyJWT** - JWT Token
