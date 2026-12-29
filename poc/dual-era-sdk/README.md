@@ -6,7 +6,7 @@
 
 **锁定环境复验通过。** Python 3.11.15，`mcp==2.4.1`、`mcp-types==2.4.1`，`pip check` 未发现依赖冲突，`python -m pytest -q` 共 35 项通过（34 项协议用例和 1 项 SDK 版本检查）。此前 2.3.0 离线预检的版本检查失败，已在锁定环境完成复验。
 
-PoC-12 使用模拟的 legacy_client 报文。legacy_client 的实际联调对象是 [Legacy 演示环境](../../README.md#演示联调)。PoC 尚未接入生产入口，仍需验证真实客户端、代理链和模型服务。
+PoC-12 使用模拟报文。实际联调仅覆盖 [Legacy 演示环境](../../README.md#演示联调)。PoC 尚未接入生产入口，仍需验证真实客户端、代理链和模型服务。
 
 已对照 [官方 2.4.1 发布包](https://pypi.org/project/mcp/2.4.1/)、[版本对应的低层 Server](https://github.com/modelcontextprotocol/python-sdk/blob/v2.4.1/src/mcp/server/lowlevel/server.py)、[HTTP 分派与会话管理](https://github.com/modelcontextprotocol/python-sdk/blob/v2.4.1/src/mcp/server/streamable_http_manager.py) 和 [Modern 传输实现](https://github.com/modelcontextprotocol/python-sdk/blob/v2.4.1/src/mcp/server/_streamable_http_modern.py)。
 
@@ -72,12 +72,12 @@ python gateway.py
 
 ## 全量迁移建议
 
-沿用审核的 **15–24 人日总估算，含 PoC**，不含 legacy_client 自身改造。第一项已完成，生产入口在迁移与联调验收前保持不变。
+沿用审核的 **15–24 人日总估算，含 PoC**，不含客户端自身改造。第一项已完成，生产入口在迁移与联调验收前保持不变。
 
 | 工作 | 人日 | 交付标准 |
 |---|---:|---|
 | 双时代验证（已完成） | 2–3 | 2.4.1 版本门槛与本矩阵共 35 项通过 |
 | 协议与引擎解耦 | 4–6 | 保留 Flask，接入数据库工具定义和权限，统一 Schema、错误映射与服务生命周期 |
 | 安全与生成可靠性 | 4–6 | 代理和应用日志脱敏、Origin 策略、会话容量与回收、异步超时取消、限流及失败审计 |
-| 客户端与回归 | 3–5 | Playground、十个预置应用、legacy_client 真机及其他 Legacy/Modern 客户端联调 |
+| 客户端与回归 | 3–5 | Playground、十个预置应用、真实客户端及其他 Legacy/Modern 客户端联调 |
 | 交付与演示验证 | 2–4 | 校验反向代理与 SSE、镜像及离线依赖，演练回滚并补中文运维文档 |

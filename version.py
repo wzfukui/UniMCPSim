@@ -13,7 +13,7 @@ VERSION_HISTORY = {
         "features": [
             "双时代 PoC 预发布，默认服务保持 Legacy 协议行为",
             "官方 Python MCP SDK 2.4.1 独立验证通过 35 项测试，覆盖同一产品地址的握手与无状态请求",
-            "记录 Legacy 演示环境与 legacy_client 的联调结果",
+            "记录 Legacy 演示环境与测试客户端的联调结果",
             "更新预置清单、架构图和迁移路线，生产入口尚未接入双时代 SDK"
         ]
     },

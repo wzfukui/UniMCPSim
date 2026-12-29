@@ -124,13 +124,13 @@ def schema(data, parameter):
     }
 
 
-async def handshake(client, path, token, version, *, deep=False, sse=False):
+async def handshake(client, path, token, version, *, legacy_client=False, sse=False):
     init = rpc(
         "initialize",
         {
             "protocolVersion": version,
             "capabilities": {},
-            "clientInfo": {"name": "legacy_client" if deep else "fixture", "version": "1"},
+            "clientInfo": {"name": "legacy-client" if legacy_client else "fixture", "version": "1"},
         },
     )
     response = await client.post(path, headers=auth(token), json=init)
@@ -140,7 +140,7 @@ async def handshake(client, path, token, version, *, deep=False, sse=False):
     sid = response.headers[SESSION]
     assert sid
     headers = {**auth(token), SESSION: sid}
-    if not deep:
+    if not legacy_client:
         headers[PV] = version
     ack = await client.post(
         path, headers=headers, json=rpc("notifications/initialized", serial=None)
@@ -497,7 +497,7 @@ async def test_poc12_legacy_client(sse):
 
     async with running(store, json_response=not sse) as client:
         client.event_hooks["request"].append(capture)
-        headers = await handshake(client, url, None, "2024-11-05", deep=True, sse=sse)
+        headers = await handshake(client, url, None, "2024-11-05", legacy_client=True, sse=sse)
         listing = await client.post(url, headers=headers, json=rpc("tools/list", {}, 2))
         schema(result(listing, 2, sse=sse), "ip")
         call = await client.post(url, headers=headers, json=rpc("tools/call", CALL, 3))

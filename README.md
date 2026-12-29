@@ -107,7 +107,7 @@ python start_servers.py
 
 在「大模型配置」中填写兼容 OpenAI API 的服务地址、模型和密钥，测试连接后保存并激活。可保存多组配置，切换后无需重启。**数据库中的有效模型配置优先**，缺少配置时使用环境变量或项目根目录的 `.env`。
 
-![后台的多模型配置与激活选项](docs/images/screenshots/multi-llm-settings.jpg)
+![模型配置操作示意](docs/images/screenshots/multi-llm-settings.svg)
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -173,17 +173,17 @@ python -m pytest -q
 
 锁定 `mcp==2.4.1`，同时校验 `mcp-types==2.4.1`。**35 项测试通过**，覆盖 [PoC-01 至 PoC-12 验收矩阵](poc/dual-era-sdk/README.md#验收矩阵)及版本检查。验证内容包括同名工具按应用隔离、Token 权限变更、Legacy 会话并发隔离、Modern 无状态调用、请求头与错误码、JSON/SSE 和异步超时。
 
-PoC 中的 `/Security/VirusTotal` 和 `/Ticketing/Jira` 是内存测试数据。PoC-12 模拟 legacy_client 报文。完整订阅、Tasks、MRTR、真实代理和生产模型调用均不在这次验收结论内。
+PoC 中的 `/Security/VirusTotal` 和 `/Ticketing/Jira` 是内存测试数据。PoC-12 模拟客户端报文。完整订阅、Tasks、MRTR、真实代理和生产模型调用均不在这次验收结论内。
 
 ### 演示联调
 
-`demo.example.com` 演示环境运行 Legacy 版，已与 legacy_client 完成连接测试、实际 `tools/call` 和 Workflow 只读调用。飞书、深信服、VirusTotal 等配置仅在演示部署侧新增。演示侧也配置了企业微信，仓库已有的企业微信预置见 `/IM/WeWork`。这次联调仅验证 Legacy 服务。
+Legacy 演示环境已通过客户端连接测试、实际 `tools/call` 和工作流只读调用。验证范围仅限 Legacy 服务。
 
 ### 路线图
 
 1. **协议与引擎解耦**，将 SDK 入口接入数据库中的工具、权限和模拟引擎，统一参数校验与错误映射。
 2. **安全与生成可靠性**，完善日志脱敏、Origin 校验、会话回收、异步取消、超时和失败审计。
-3. **客户端回归**，覆盖 Playground、10 个预置应用、legacy_client 真机及 Legacy / Modern 客户端。
+3. **客户端回归**，覆盖 Playground、10 个预置应用、真实客户端及 Legacy / Modern 客户端。
 4. **交付验证**，实测反向代理和 SSE，验证镜像、离线包与回滚流程。完成验收前保留现有生产入口。
 
 ## Docker 与离线交付

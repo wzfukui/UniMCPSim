@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 218" role="img" aria-label="创建情报查询应用操作示意">
+<title>创建情报查询应用操作示意</title>
+<rect width="960" height="218" rx="15" fill="#10243b"/>
+<g font-family="system-ui,sans-serif">
+<text x="30" y="44" font-size="23" font-weight="bold" fill="white">创建情报查询应用</text>
+<text x="930" y="43" text-anchor="end" font-size="15" fill="#83e4d6">UniMCPSim · 操作示意</text>
+<g transform="translate(30 68)">
+<rect width="280" height="122" rx="10" fill="#f1f6fb"/>
+<text x="18" y="32" fill="#08796f" font-size="15" font-weight="bold">01</text>
+<text x="18" y="65" fill="#10243b" font-size="20" font-weight="bold">定义应用</text>
+<text x="18" y="96" fill="#37516b" font-size="16">选择威胁情报类应用</text>
+</g>
+<g transform="translate(340 68)">
+<rect width="280" height="122" rx="10" fill="#f1f6fb"/>
+<text x="18" y="32" fill="#08796f" font-size="15" font-weight="bold">02</text>
+<text x="18" y="65" fill="#10243b" font-size="20" font-weight="bold">配置查询</text>
+<text x="18" y="96" fill="#37516b" font-size="16">指定 IP 地址作为输入</text>
+</g>
+<g transform="translate(650 68)">
+<rect width="280" height="122" rx="10" fill="#f1f6fb"/>
+<text x="18" y="32" fill="#08796f" font-size="15" font-weight="bold">03</text>
+<text x="18" y="65" fill="#10243b" font-size="20" font-weight="bold">验证工具</text>
+<text x="18" y="96" fill="#37516b" font-size="16">在调试页面查看模拟结果</text>
+</g>
+</g>
+</svg>

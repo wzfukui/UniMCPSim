@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 218" role="img" aria-label="客户端工具调用操作示意">
+<title>客户端工具调用操作示意</title>
+<rect width="960" height="218" rx="15" fill="#10243b"/>
+<g font-family="system-ui,sans-serif">
+<text x="30" y="44" font-size="23" font-weight="bold" fill="white">客户端工具调用</text>
+<text x="930" y="43" text-anchor="end" font-size="15" fill="#83e4d6">UniMCPSim · 操作示意</text>
+<g transform="translate(30 68)">
+<rect width="280" height="122" rx="10" fill="#f1f6fb"/>
+<text x="18" y="32" fill="#08796f" font-size="15" font-weight="bold">01</text>
+<text x="18" y="65" fill="#10243b" font-size="20" font-weight="bold">输入问题</text>
+<text x="18" y="96" fill="#37516b" font-size="16">查询示例地址 192.0.2.1</text>
+</g>
+<g transform="translate(340 68)">
+<rect width="280" height="122" rx="10" fill="#f1f6fb"/>
+<text x="18" y="32" fill="#08796f" font-size="15" font-weight="bold">02</text>
+<text x="18" y="65" fill="#10243b" font-size="20" font-weight="bold">确认工具</text>
+<text x="18" y="96" fill="#37516b" font-size="16">检查工具名称和请求参数</text>
+</g>
+<g transform="translate(650 68)">
+<rect width="280" height="122" rx="10" fill="#f1f6fb"/>
+<text x="18" y="32" fill="#08796f" font-size="15" font-weight="bold">03</text>
+<text x="18" y="65" fill="#10243b" font-size="20" font-weight="bold">查看结果</text>
+<text x="18" y="96" fill="#37516b" font-size="16">仅使用模拟数据</text>
+</g>
+</g>
+</svg>

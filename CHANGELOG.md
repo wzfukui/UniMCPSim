@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 梳理 [2026-07-28 协议变化](https://modelcontextprotocol.io/specification/2026-07-28/changelog)。Modern 取消初始化握手和协议会话，改为逐请求声明版本与能力。服务端必须提供 `server/discover`，客户端可直接调用。记录结果类型、缓存提示、订阅、Tasks 扩展与 MRTR 的迁移要求。
 
 ### 演示联调与文档
-- Legacy 演示环境 `demo.example.com` 已通过 legacy_client 连接测试、实际 `tools/call` 和 Workflow 只读调用。演示侧新增的飞书、深信服、VirusTotal 等配置未加入仓库预置。
+- Legacy 演示环境已通过客户端连接测试、实际 `tools/call` 和工作流只读调用。验证范围仅限 Legacy 服务。
 - 更新 README、架构图、PoC 验收记录及 Docker 使用说明，按初始化脚本核对 10 个预置应用和 38 个动作。统一项目版本及握手中的服务版本。
 
 ### 尚未完成
@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 新增
 - 新增 GitHub Actions Docker 发布流程，支持推送 `main` 或 `v*` 标签时自动构建并发布 GHCR 镜像。
-- Dockerfile 支持 `PYTHON_IMAGE` 构建参数，内网环境可复用已有基础镜像（如 `legacy_client-backend:latest`）加速构建。
+- Dockerfile 支持 `PYTHON_IMAGE` 构建参数，内网环境可复用已有基础镜像（如 `python:3.11-slim`）加速构建。
 - Dockerfile 支持 `USE_CHINA_MIRRORS=true`，用于启用国内 apt / PyPI 镜像源。
 
 ### 变更

@@ -28,7 +28,7 @@
 - [版本信息](../version.py) - 当前版本和版本历史
 
 ### 🖼️ 资源文件
-- [截图](images/screenshots/) - Web界面和功能演示截图
+- [操作示意图](images/screenshots/) - 应用配置与客户端调试
 - [架构图](images/diagrams/) - 系统架构图和技术图表
 
 ## 🔍 快速查找
