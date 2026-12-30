@@ -37,7 +37,7 @@ curl http://localhost:9090/health
 {
   "status": "healthy",
   "service": "UniMCPSim",
-  "version": "2.13.0-rc.1"
+  "version": "2.13.0-rc.2"
 }
 ```
 
@@ -88,7 +88,7 @@ POST 成功后从 SSE 的 `data:` 行读取 JSON-RPC 响应。记录初始化响
     },
     "serverInfo": {
       "name": "UniMCPSim",
-      "version": "2.13.0-rc.1"
+      "version": "2.13.0-rc.2"
     }
   },
   "id": 1

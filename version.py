@@ -3,11 +3,19 @@
 UniMCPSim Version Information
 """
 
-__version__ = "2.13.0-rc.1"
-__version_info__ = (2, 13, 0, "rc", 1)
+__version__ = "2.13.0-rc.2"
+__version_info__ = (2, 13, 0, "rc", 2)
 
 # Version history
 VERSION_HISTORY = {
+    "2.13.0-rc.2": {
+        "date": "2026-12-30",
+        "features": [
+            "独立双时代 PoC 回归测试 35 项全部通过，生产入口仍使用 Legacy 协议",
+            "清理文档、示例和分支历史中的敏感信息，用操作示意图替换旧截图",
+            "已向 GitHub Support 提交旧 PR 引用清理请求，等待官方处理"
+        ]
+    },
     "2.13.0-rc.1": {
         "date": "2026-12-29",
         "features": [

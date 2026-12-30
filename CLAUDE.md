@@ -399,7 +399,7 @@ LOG_LEVEL=INFO
 
 ## Project Status
 
-当前版本 **v2.13.0-rc.1**（双时代 PoC 预发布，生产入口仍为 Legacy）
+当前版本 **v2.13.0-rc.2**（双时代 PoC 预发布，生产入口仍为 Legacy）
 - ✅ Core MCP simulator fully functional
 - ✅ Pre-configured product simulators
 - ✅ AI-enhanced response generation

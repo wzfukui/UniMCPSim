@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.13.0-rc.2] - 2026-12-30
+
+### 协议验证与发布范围
+- [独立双时代 PoC](poc/dual-era-sdk/README.md) 的 35 项回归测试全部通过，覆盖 Legacy 握手与会话隔离、Modern 无状态请求、动态工具和权限校验。
+- 本次仍为预发布。双时代实现尚未完整合入生产入口，默认服务和 Docker 部署继续使用 Legacy，握手返回的 `protocolVersion` 仍为 `2025-06-18`。
+
+### 敏感信息清理
+- 清理文档、测试样例和配置示例中的环境标识与凭据痕迹，用通用操作示意图替换旧截图。已撤销并轮换受影响的令牌。
+- 已改写开发分叉的三个分支历史并完成复扫。GitHub Support 工单 `#5231631` 已提交，涉及开发分叉 4 条、上游 36 条旧 PR 引用，共 40 条，仍待 GitHub 官方处理。
+
 ## [2.13.0-rc.1] - 2026-12-29
 
 ### 双时代协议验证（预发布）
