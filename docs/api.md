@@ -37,7 +37,7 @@ curl http://localhost:9090/health
 {
   "status": "healthy",
   "service": "UniMCPSim",
-  "version": "2.13.0-rc.2"
+  "version": "2.13.0-rc.6"
 }
 ```
 
@@ -88,7 +88,7 @@ POST 成功后从 SSE 的 `data:` 行读取 JSON-RPC 响应。记录初始化响
     },
     "serverInfo": {
       "name": "UniMCPSim",
-      "version": "2.13.0-rc.2"
+      "version": "2.13.0-rc.6"
     }
   },
   "id": 1
@@ -172,7 +172,7 @@ POST 成功后从 SSE 的 `data:` 行读取 JSON-RPC 响应。记录初始化响
 
 #### 2.4 其他方法
 
-当前产品入口还处理 `ping` 和 `notifications/initialized`。虽然握手能力中列出资源和提示词，分派函数尚未实现 `resources/list` 和 `prompts/list`。未实现的方法返回 JSON-RPC 错误 `-32601`。
+当前产品入口还处理 `ping` 和 `notifications/initialized`。`resources/list` 返回 `{"resources":[]}`，尚未实现 `prompts/list`。未实现的方法返回 JSON-RPC 错误 `-32601`。
 
 ### 完整请求示例
 
@@ -248,22 +248,7 @@ POST 成功后从 SSE 的 `data:` 行读取 JSON-RPC 响应。记录初始化响
 
 **端点**: `GET /admin/api/apps`
 
-**响应**:
-```json
-{
-  "apps": [
-    {
-      "id": 1,
-      "category": "Security",
-      "name": "VirusTotal",
-      "display_name": "VirusTotal威胁情报",
-      "description": "查询IP/域名/文件的威胁情报",
-      "actions": [...],
-      "created_at": "2024-10-17T10:00:00Z"
-    }
-  ]
-}
-```
+返回应用对象数组，包含 `id`、`uid`、`name`、`category`、`display_name`、`description`、`ai_notes`、`enabled` 和 `created_at`。编辑 Token 权限时须保存所选应用的 `uid`。
 
 #### 2.2 创建应用
 
@@ -277,36 +262,27 @@ POST 成功后从 SSE 的 `data:` 行读取 JSON-RPC 响应。记录初始化响
   "display_name": "新扫描器",
   "description": "扫描器描述",
   "ai_notes": "特殊要求说明",
-  "actions": [
-    {
-      "name": "scan",
-      "display_name": "扫描",
-      "description": "执行扫描",
-      "parameters": [
-        {
-          "key": "target",
-          "type": "String",
-          "required": true,
-          "description": "扫描目标"
-        }
-      ]
-    }
-  ]
-}
-```
-
-**响应**:
-```json
-{
-  "message": "应用创建成功",
-  "app": {
-    "id": 10,
-    "category": "Security",
-    "name": "NewScanner",
-    ...
+  "template": {
+    "actions": [
+      {
+        "name": "scan",
+        "display_name": "扫描",
+        "description": "执行扫描",
+        "parameters": [
+          {
+            "key": "target",
+            "type": "String",
+            "required": true,
+            "description": "扫描目标"
+          }
+        ]
+      }
+    ]
   }
 }
 ```
+
+创建成功后返回 `id`、`uid` 和 `message`。新应用需手动授权。
 
 #### 2.3 更新应用
 
@@ -445,78 +421,42 @@ curl -X POST \
 
 ### 3. Token 管理
 
-#### 3.1 获取 Token 列表
+rc.6 起，管理接口用独立的 `uid` 识别对象。整数 ID 可在删除后复用。请从打开表单时取得的列表中读取 UID，保存时原样提交。UID 不能用作 MCP 访问凭据。
 
-**端点**: `GET /admin/api/tokens`
+#### 3.1 查询
 
-**响应**:
+- `GET /admin/api/tokens` 返回数组。每个对象包含 `id`、`uid`、`name`、`token`、`enabled`、`created_at`、`last_used`、`app_count`、`environment_id`、`environment_uid` 和 `environment_name`。请勿记录完整响应。
+- `GET /admin/api/tokens/{token_id}/apps` 返回已授权应用数组，响应头 `X-Token-Uid` 标明所属 Token，即使数组为空也可核对。
+- `GET /admin/api/apps` 和 `GET /admin/api/environments` 返回的对象均有 `id` 与 `uid`。
+
+#### 3.2 创建
+
+`POST /admin/api/tokens` 至少提交 `{"name":"测试用"}`，成功时返回 `id`、`uid` 和 `token`。可选的应用与环境字段遵循下方规则。
+
+#### 3.3 更新权限与绑定
+
+`PUT /admin/api/tokens/{token_id}/apps` 要求 `token_uid` 和完整的 `app_ids`。每个选中应用的 UID 放入 `app_uids`，键为十进制 ID 字符串。空数组撤销全部授权。以下 UID 仅为示意。
+
 ```json
 {
-  "tokens": [
-    {
-      "id": 1,
-      "token": "demo-token-123",
-      "description": "演示Token",
-      "enabled": true,
-      "apps_count": 5,
-      "created_at": "2024-10-17T10:00:00Z"
-    }
-  ]
+  "token_uid": "token-object-uid",
+  "app_ids": [1, 2],
+  "app_uids": {"1": "app-one-uid", "2": "app-two-uid"},
+  "environment_id": 3,
+  "environment_uid": "environment-three-uid",
+  "original_app_uids": {"1": "app-one-uid"},
+  "original_environment_uid": null
 }
 ```
 
-#### 3.2 创建 Token
+- 绑定时同时提交 `environment_id` 和 `environment_uid`。传 `environment_id: null` 解绑，省略该字段保留原绑定。
+- 管理页还提交打开时的授权映射 `original_app_uids`，修改绑定时提交原环境 `original_environment_uid`（未绑定为 null）。脚本可提供这两项以检测并发编辑。
+- 保存成功返回 `success`、`app_count` 和 `environment_id`。目标 Token 不存在返回 404，应用或环境不存在返回 400，缺少必要身份或身份冲突返回 409。遇到冲突应刷新并重新确认选择。
+- `PATCH /admin/api/tokens/{token_id}` 提交 `token_uid`，可更新 `enabled` 或按上述规则修改绑定。应用授权保持不变。
 
-**端点**: `POST /admin/api/tokens`
+#### 3.4 删除
 
-**请求体**:
-```json
-{
-  "description": "新Token"
-}
-```
-
-**响应**:
-```json
-{
-  "message": "Token创建成功",
-  "token": {
-    "id": 5,
-    "token": "auto-generated-token-xyz",
-    "description": "新Token",
-    "enabled": true
-  }
-}
-```
-
-#### 3.3 更新 Token 权限
-
-**端点**: `PUT /admin/api/tokens/{token_id}/apps`
-
-**请求体**:
-```json
-{
-  "app_ids": [1, 2, 3, 5, 8]
-}
-```
-
-**响应**:
-```json
-{
-  "message": "Token权限更新成功"
-}
-```
-
-#### 3.4 删除 Token
-
-**端点**: `DELETE /admin/api/tokens/{token_id}`
-
-**响应**:
-```json
-{
-  "message": "Token删除成功"
-}
-```
+`DELETE /admin/api/tokens/{token_id}` 成功返回 `{"success":true}`，同时删除该 Token 的授权。
 
 ### 4. 提示词模板管理
 

@@ -6,6 +6,12 @@
 
 ```
 tests/
+├── test_environments.py       # 环境、记忆和权限
+├── test_environment_transactions.py  # 双连接争用、过期表单和写入失败
+├── test_uid_migration.py      # 旧库迁移与并发初始化
+├── test_offline_checks.py     # 离线配置与客户端结果判定
+├── browser_environments.py    # 浏览器乱序回归（独立运行）
+├── acceptance_environments.py # 离线链路与实时模型验收
 ├── test_admin_frontend.py    # 前端管理界面测试
 ├── test_ai_backend.py         # 后端AI功能测试
 ├── test_mcp_client.py         # MCP客户端测试
@@ -83,11 +89,20 @@ tests/
 - **完整MCP流程测试**（精简版）
   - 只测试一个应用（ThreatBook）验证系统核心功能
   - 测试完整流程：`tools/list` → 选择工具 → `tools/call`
-  - 一个应用测试通过即证明系统功能正常
+  - 验证查询参数和工具结果内层错误，仅覆盖该应用
 
 - **Resources List测试（可选功能）**
   - 尝试获取资源列表
-  - 如果未实现，标记为警告而非失败
+  - 合法的 JSON-RPC 方法未实现错误（-32601）计跳过，其他错误、无效响应和连接异常计失败
+
+## 模拟环境回归
+
+仅在隔离副本和临时数据库中运行。模块导入会初始化 SQLite，管理端脚本会修改数据。离线测试请移除测试进程中的模型配置并禁用 dotenv，避免访问实际模型。
+
+- `python -m pytest -q tests` 运行环境、并发、迁移和离线判定测试。
+- `python tests/acceptance_environments.py` 运行六个场景。存在跳过时退出 2，明确接受离线结果可加 `--allow-skip`。
+- `python tests/browser_environments.py` 需要 Playwright、Jinja2 和 Chromium，也可加 `--channel chrome` 使用本机 Chrome。脚本渲染管理模板并拦截所有页面请求，无需启动服务器。
+- `tests/run_all_tests.py` 只汇总下列三个脚本的退出状态。各组的通过、失败和跳过数见对应脚本输出。
 
 ## 使用方法
 
@@ -189,22 +204,7 @@ python tests/test_mcp_client.py
    - AI响应模拟
    - 配置管理
 
-3. **MCP客户端测试**: 只测试一个应用即可
-   - ✅ **高效策略**: 测试一个应用（ThreatBook）证明系统功能
-   - ❌ **避免**: 重复测试所有应用，浪费时间
-   - 💡 **原理**: 一个成功 = 系统架构正常 = 其他应用也能正常工作
-
-### 为什么只测试一个应用？
-
-MCP测试的核心是验证：
-- MCP协议实现是否正确
-- SSE响应格式是否正确
-- Token权限验证是否正常
-- AI响应生成是否正常
-
-这些都是**系统级功能**，不是应用特定的。因此：
-- ✅ 一个应用测试通过 → 证明系统核心功能OK
-- ❌ 测试所有10个应用 → 浪费时间，没有额外价值
+3. **MCP 客户端测试**覆盖 ThreatBook 工具发现、调用和资源列表。其他应用的模板、凭据与授权需要分别验证。
 
 ## 重要说明
 
@@ -251,8 +251,7 @@ data: {"jsonrpc": "2.0", "id": 1, "result": {...}}
 ### 2. Token权限
 
 - MCP测试需要数据库中存在启用的Token
-- 如果Token没有相应应用权限，会显示权限警告但不影响测试通过
-- 建议使用Admin界面创建一个拥有所有权限的测试Token
+- 脚本选择首个启用的 Token。该 Token 需有 ThreatBook 权限，缺少权限会导致测试失败。
 
 ### 3. AI功能测试
 
@@ -265,8 +264,7 @@ data: {"jsonrpc": "2.0", "id": 1, "result": {...}}
 ### 4. 数据库状态
 
 - 测试会创建和删除临时数据（如测试应用、测试Token）
-- 所有测试都会清理创建的测试数据
-- 不会影响现有的生产数据
+- 中断或失败后可能遗留测试数据。请勿指向生产或共享服务。
 
 ### 5. 密码重置
 

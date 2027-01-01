@@ -2,7 +2,7 @@
 
 [雾帜智能 · UniMCPSim](https://github.com/flagify-com/UniMCPSim) 让开发者在接入真实产品前，先验证 MCP 客户端能否发现工具、传递参数、处理返回值和运行工作流。模拟应用按产品路径区分。管理员可以编辑动作、分配 Token 权限、配置 OpenAI 兼容模型，并在 MCP Playground 中测试。
 
-> **v2.13.0-rc.5 复审 P1 修复后的轻量「模拟环境 Environment」MVP（实验/预发布）。** 默认启动和 Docker 部署均沿用 v2.12.3 的 Legacy 服务逻辑，握手返回 `2025-06-18`。`2026-07-28` 仅在[独立 PoC](poc/dual-era-sdk/README.md) 中验证，尚未接入生产入口。
+> **v2.13.0-rc.6 模拟环境预发布版。** 默认启动和 Docker 部署仍使用 Legacy 入口，握手返回 `2025-06-18`。`2026-07-28` 仅在[独立 PoC](poc/dual-era-sdk/README.md) 中验证，尚未接入生产入口。
 
 [快速开始](#快速开始) · [预置模拟器](#预置模拟器) · [协议兼容与迁移](#协议兼容与迁移) · [更新日志](CHANGELOG.md)
 
@@ -147,6 +147,10 @@ Legacy 产品地址为 `/<Category>/<Product>?token=<token>`。跨主机使用 H
 - **上下文预算（阶段一）：** 最近 10 条 + 最多 5 条关键词相关（地址/主机名/域名/用户名/工单号/策略号字符串匹配），单条约 500 Token，历史约 4000 上限，环境提示词建议 ≤ 2000；阶段二滚动摘要、阶段三分层记忆见 [docs/environments.md](docs/environments.md)，本次未实现。
 - **未启用 AI 时**返回通用默认结果并附带 `environment_note` 说明边界。
 
+**从旧版升级**请先停写并备份数据库。启动迁移会补齐 Token、环境与应用的 UID，清理失去关联对象的授权。管理页会自动提交对象身份，直接调用管理 API 的脚本须按[Token 管理接口](docs/api.md#3-token-管理)更新。旧权限表单遇到对象重建时需要刷新，MCP 客户端地址和鉴权方式不变。
+
+生成前会在一个 SQLite 快照内核对权限、读取环境背景和记忆。模型调用期间不持有数据库事务。详见[环境隔离与测试记录](docs/environments.md)。
+
 ## 协议兼容与迁移
 
 ### 如何选择入口
@@ -187,7 +191,7 @@ PoC 中的 `/Security/VirusTotal` 和 `/Ticketing/Jira` 是内存测试数据。
 
 ### 演示联调
 
-Legacy 演示环境已通过客户端连接测试、实际 `tools/call` 和工作流只读调用。验证范围仅限 Legacy 服务。
+此前的 Legacy 联调覆盖客户端连接、实际 `tools/call` 和工作流只读调用。rc.6 仅进行了隔离测试，未验证实际部署或实时模型。
 
 ### 路线图
 

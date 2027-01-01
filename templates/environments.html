@@ -274,14 +274,13 @@
             if (btn) btn.disabled = busy;
         }
 
-        async function showMemories(id) {
+        function showMemories(id) {
             currentMemoryEnvId = id;
             const env = environments.find(e => e.id === id);
             document.getElementById('memoryEnvName').textContent = env ? env.name : ('#' + id);
-            // 只允许最新请求打开弹窗：加载期间先清空旧列表并禁用操作
-            const ok = await loadMemoriesFor(id);
-            if (!ok || id !== currentMemoryEnvId) return;
+            // 先展示加载状态，失败时也能看到提示；响应不会重新打开已关闭的弹窗。
             document.getElementById('memoryModal').classList.add('show');
+            return loadMemoriesFor(id);
         }
 
         async function reloadMemories() {
@@ -296,15 +295,18 @@
             let list;
             try {
                 const res = await fetch('/admin/api/environments/' + envId + '/memories?limit=50');
+                if (!res.ok) throw new Error('记忆请求失败');
                 list = await res.json();
+                if (!Array.isArray(list) || list.some(m => !m || !Number.isSafeInteger(m.id))) {
+                    throw new Error('记忆列表格式错误');
+                }
             } catch (e) {
-                if (seq === memoryListSeq) {
-                    box.innerHTML = '<div style="padding: 1rem; color: var(--danger, #c00);">加载失败</div>';
-                    setMemoryBusy(false);
+                if (seq === memoryListSeq && envId === currentMemoryEnvId) {
+                    box.innerHTML = '<div role="alert" style="padding: 1rem; color: var(--danger, #c00);">记忆加载失败，请关闭后重试。</div>';
                 }
                 return false;
             }
-            // 过期响应（已切换环境或有更新的请求）直接丢弃：不渲染、不打开弹窗
+            // 过期响应（已切换环境或有更新的请求）直接丢弃
             if (seq !== memoryListSeq || envId !== currentMemoryEnvId) return false;
             if (!list.length) {
                 box.innerHTML = '<div style="padding: 1rem; color: var(--text-200);">暂无记忆（只有绑定了该环境的 Token 成功或业务拒绝的调用才会写入）</div>';
@@ -347,7 +349,13 @@
             loadEnvironments();
         }
 
-        function hideModal(id) { document.getElementById(id).classList.remove('show'); }
+        function hideModal(id) {
+            if (id === 'memoryModal') {
+                ++memoryListSeq;
+                currentMemoryEnvId = null;
+            }
+            document.getElementById(id).classList.remove('show');
+        }
 
         loadExamples();
         loadEnvironments();

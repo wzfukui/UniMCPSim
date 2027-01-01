@@ -56,9 +56,10 @@ class AIResponseGenerator:
             self._config_id = None
             self._config_updated_at = None
 
+        # 无密钥时也要保留当前模型名，避免重载后属性缺失或沿用已停用的配置。
+        self.model = model
         if api_key:
             self.client = OpenAI(api_key=api_key, base_url=api_base)
-            self.model = model
             self.enabled = True
             self.enable_thinking = enable_thinking
             self.use_stream = use_stream

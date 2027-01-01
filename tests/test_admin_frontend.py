@@ -93,7 +93,7 @@ class AdminFrontendTester:
         print("="*60)
 
         # 2.1 修改密码为 admin456
-        print("\n2.1 修改密码为 admin456...")
+        print("\n2.1 修改密码...")
         try:
             response = self.client.post(
                 f"{self.base_url}/admin/api/change-password",
@@ -117,7 +117,7 @@ class AdminFrontendTester:
             return False
 
         # 2.2 使用新密码登录
-        print("\n2.2 使用新密码 admin456 登录...")
+        print("\n2.2 使用新密码登录...")
         try:
             new_client = httpx.Client(follow_redirects=True)
             response = new_client.post(
@@ -149,7 +149,7 @@ class AdminFrontendTester:
             return False
 
         # 2.3 改回原密码 admin123
-        print("\n2.3 恢复密码为 admin123...")
+        print("\n2.3 恢复密码...")
         try:
             response = self.client.post(
                 f"{self.base_url}/admin/api/change-password",
@@ -173,7 +173,7 @@ class AdminFrontendTester:
             return False
 
         # 2.4 验证恢复后的密码
-        print("\n2.4 验证恢复后的密码 admin123...")
+        print("\n2.4 验证恢复后的密码...")
         try:
             final_client = httpx.Client(follow_redirects=True)
             response = final_client.post(
@@ -411,6 +411,7 @@ class AdminFrontendTester:
             if response.status_code in [200, 201]:
                 result = response.json()
                 app_id = result.get('id')
+                app_uid = result["uid"]
                 print(f"✅ 测试应用创建成功, ID: {app_id}")
                 self.passed_tests += 1
             else:
@@ -436,7 +437,7 @@ class AdminFrontendTester:
                 result = response.json()
                 token_id = result.get('id')
                 print(f"✅ Token创建成功, ID: {token_id}")
-                print(f"   Token: {result.get('token')[:16]}...")
+                token_uid = result['uid']
                 self.passed_tests += 1
             else:
                 print(f"❌ Token创建失败: {response.status_code}, {response.text}")
@@ -455,7 +456,9 @@ class AdminFrontendTester:
             response = self.client.put(
                 f"{self.base_url}/admin/api/tokens/{token_id}/apps",
                 json={
-                    "app_ids": [app_id]
+                    "app_ids": [app_id],
+                    "app_uids": {str(app_id): app_uid},
+                    "token_uid": token_uid
                 }
             )
 

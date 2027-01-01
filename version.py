@@ -3,11 +3,20 @@
 UniMCPSim Version Information
 """
 
-__version__ = "2.13.0-rc.5"
-__version_info__ = (2, 13, 0, "rc", 5)
+__version__ = "2.13.0-rc.6"
+__version_info__ = (2, 13, 0, "rc", 6)
 
 # Version history
 VERSION_HISTORY = {
+    "2.13.0-rc.6": {
+        "date": "2027-01-02",
+        "features": [
+            "生成前在同一 SQLite 快照核对 Token、环境、应用和授权，读取背景与记忆后释放事务",
+            "权限保存先取得写锁，校验对象 UID 并拒绝过期表单，删除对象同步清理授权",
+            "迁移修复空值、重复身份和错误索引，串行处理并发初始化",
+            "修复离线模型重载、记忆加载错误、覆盖应用统计和 MCP 客户端测试计数"
+        ]
+    },
     "2.13.0-rc.5": {
         "date": "2027-01-02",
         "features": [

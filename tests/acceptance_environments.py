@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -39,6 +40,18 @@ OFFICE_PROMPT = (
 )
 
 RESULTS = {}
+
+
+def consistent_office_hosts(responses):
+    """三份响应都要包含同一台 PC-FIN-xx，先提取完整编号再校验，避免截取长编号的前两位。"""
+    hosts = [
+        set(re.findall(r"(?<![A-Za-z0-9_-])PC-[A-Za-z]+-[A-Za-z0-9_-]+", json.dumps(r, ensure_ascii=False)))
+        for r in responses
+    ]
+    if len(hosts) != 3 or not all(hosts):
+        return False
+    merged = set().union(*hosts)
+    return len(merged) == 1 and re.fullmatch(r"PC-FIN-[0-9]{2}", next(iter(merged))) is not None
 
 
 def record(name, ok, detail):
@@ -284,7 +297,6 @@ def main():
             live_token = bind(db, user_id, env_live["id"], list(apps.values()), "实时验收Token")
             engine_live = make_engine(db, live_model, svc)
             groups = 20
-            import re as _re
 
             # 场景 1：三应用统一背景一致性
             valid_groups = consistent = tech_fail_groups = 0
@@ -297,12 +309,7 @@ def main():
                     tech_fail_groups += 1
                     continue
                 valid_groups += 1
-                texts = [json.dumps(r, ensure_ascii=False) for r in (r1, r2, r3)]
-                hosts = [set(_re.findall(r"PC-[A-Za-z]+-\d{1,3}", t)) for t in texts]
-                merged = set().union(*hosts)
-                # 严格：三个应用都给出主机名、完全相同，且符合环境命名的 PC-FIN-xx 口径
-                same_name = all(h for h in hosts) and len(merged) == 1
-                if same_name and _re.fullmatch(r"PC-FIN-\d{1,3}", next(iter(merged))):
+                if consistent_office_hosts((r1, r2, r3)):
                     consistent += 1
             s1_ok = valid_groups >= 16 and consistent >= 16
             record(

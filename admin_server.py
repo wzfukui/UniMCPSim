@@ -155,6 +155,7 @@ def get_apps():
         apps = session_db.query(Application).order_by(Application.id.desc()).all()
         return jsonify([{
             'id': app.id,
+            'uid': app.uid,
             'name': app.name,
             'category': app.category,
             'display_name': app.display_name,
@@ -229,12 +230,15 @@ def create_app():
         )
         session_db.add(app)
         try:
+            session_db.flush()
+            app_id, app_uid = app.id, app.uid
             session_db.commit()
         except IntegrityError:
             session_db.rollback()
             return jsonify({'error': '应用名称已存在，请使用唯一名称'}), 400
         return jsonify({
-            'id': app.id,
+            'id': app_id,
+            'uid': app_uid,
             'message': '应用创建成功!请前往"令牌管理"页面为相关Token绑定此应用的访问权限。'
         })
     finally:
@@ -341,6 +345,7 @@ def delete_app(app_id):
     """删除应用"""
     session_db = db_manager.get_session()
     try:
+        session_db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         app = session_db.query(Application).filter_by(id=app_id).first()
         if not app:
             return jsonify({'error': '应用不存在'}), 404
@@ -500,13 +505,15 @@ def get_tokens():
     """获取Token列表"""
     session_db = db_manager.get_session()
     try:
+        session_db.connection().exec_driver_sql("BEGIN")
         tokens = session_db.query(Token).all()
-        env_names = {e.id: e.name for e in session_db.query(Environment).all()}
+        envs = {e.id: e for e in session_db.query(Environment).all()}
         result = []
         for token in tokens:
             app_count = session_db.query(AppPermission).filter_by(token_id=token.id).count()
             result.append({
                 'id': token.id,
+                'uid': token.uid,
                 'name': token.name,
                 'token': token.token,
                 'enabled': token.enabled,
@@ -514,113 +521,115 @@ def get_tokens():
                 'last_used': token.last_used.isoformat() if token.last_used else None,
                 'app_count': app_count,
                 'environment_id': token.environment_id,
-                'environment_name': env_names.get(token.environment_id)
+                'environment_name': envs[token.environment_id].name if token.environment_id in envs else None,
+                'environment_uid': envs[token.environment_id].uid if token.environment_id in envs else None
             })
         return jsonify(result)
     finally:
         session_db.close()
 
-def _lock_environment_in_tx(session_db, env_id):
-    """在当前事务内对目标环境行加写锁并确认它存在。
 
-    用于 Token 绑定路径（创建 Token / 独立 PATCH / 权限 PUT）：先拿到写锁再确认环境存在，
-    之后同一事务里写入绑定并提交，避免「校验后被并发删除环境」留下悬空绑定（旧库无外键）。
-    返回 True 表示环境存在且已被锁定。
-    """
-    from sqlalchemy import text
-    result = session_db.execute(
-        text("UPDATE environments SET version = COALESCE(version, 1) WHERE id = :env_id"),
-        {"env_id": env_id},
-    )
-    return result.rowcount == 1
+class PermissionFormError(ValueError):
+    def __init__(self, message='对象已变化，请刷新后重试', status=409):
+        super().__init__(message)
+        self.status = status
+
+
+@app.errorhandler(PermissionFormError)
+def permission_form_error(error):
+    return jsonify({'error': str(error)}), error.status
+
+
+def _lock_token_form(session_db, data, token_id=None):
+    """所有授权写入先取得 SQLite 写锁，包括不绑定、解绑和省略环境的请求。"""
+    session_db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    if token_id is None:
+        return None
+    token = session_db.get(Token, token_id)
+    if token is None:
+        raise PermissionFormError('Token不存在', 404)
+    if data.get('token_uid') != token.uid:
+        raise PermissionFormError()
+    # 弹窗还带回打开时的授权和绑定，防止取消勾选或解绑覆盖另一份已保存的表单。
+    if 'original_app_uids' in data:
+        current = (session_db.query(Application.id, Application.uid)
+                   .join(AppPermission, AppPermission.application_id == Application.id)
+                   .filter(AppPermission.token_id == token_id))
+        if {str(i): uid for i, uid in current} != data['original_app_uids']:
+            raise PermissionFormError()
+    if 'environment_id' in data and 'original_environment_uid' in data:
+        current_uid = token.environment.uid if token.environment else None
+        if current_uid != data['original_environment_uid']:
+            raise PermissionFormError()
+    return token
+
+
+def _apply_token_form(session_db, token, data, *, replace_apps):
+    """锁内校验所选对象，全部通过后才修改授权和绑定。"""
+    if replace_apps:
+        app_ids = data.get('app_ids', [])
+        if not isinstance(app_ids, list) or any(type(i) is not int for i in app_ids):
+            raise PermissionFormError('app_ids 必须是整数数组', 400)
+        app_ids = list(dict.fromkeys(app_ids))
+        expected = data.get('app_uids', {})
+        apps = dict(session_db.query(Application.id, Application.uid)
+                    .filter(Application.id.in_(app_ids)).all())
+        if len(apps) != len(app_ids):
+            raise PermissionFormError('应用不存在', 400)
+        if not isinstance(expected, dict) or any(expected.get(str(i)) != apps[i] for i in app_ids):
+            raise PermissionFormError()
+
+    if 'environment_id' in data:
+        env_id = data['environment_id']
+        if env_id in ('', None):
+            env_id = None
+        else:
+            if isinstance(env_id, str) and env_id.isdecimal():
+                env_id = int(env_id)
+            if type(env_id) is not int:
+                raise PermissionFormError('environment_id 必须是整数', 400)
+            env = session_db.get(Environment, env_id)
+            if env is None:
+                raise PermissionFormError('环境不存在', 400)
+            if data.get('environment_uid') != env.uid:
+                raise PermissionFormError()
+        token.environment_id = env_id
+
+    if replace_apps:
+        token.app_permissions = [AppPermission(application_id=i) for i in app_ids]
+
 
 @app.route('/admin/api/tokens', methods=['POST'])
 @admin_required
 def create_token():
-    """创建Token"""
+    """创建 Token，授权与环境绑定同事务提交。"""
     data = request.get_json() or {}
-    session_db = db_manager.get_session()
-    try:
-        name = data.get('name', '').strip()
-        if not name:
-            return jsonify({'error': 'Token名称不能为空'}), 400
-
-        app_ids = data.get('app_ids', [])
-        if not isinstance(app_ids, list):
-            return jsonify({'error': 'app_ids必须是数组'}), 400
-        app_ids = list(dict.fromkeys(app_ids))
-
-        valid_app_ids = {
-            app.id for app in session_db.query(Application).filter(Application.id.in_(app_ids)).all()
-        } if app_ids else set()
-        invalid_app_ids = sorted(set(app_ids) - valid_app_ids)
-        if invalid_app_ids:
-            return jsonify({'error': f'应用不存在: {invalid_app_ids}'}), 400
-
-        # 可选：绑定模拟环境（绑定后才有统一背景与共享记忆；为空表示不绑定）
-        environment_id = data.get('environment_id')
-        if environment_id in ('', None):
-            environment_id = None
-        else:
-            try:
-                environment_id = int(environment_id)
-            except (TypeError, ValueError):
-                return jsonify({'error': 'environment_id 必须是整数'}), 400
-            if not _lock_environment_in_tx(session_db, environment_id):
-                session_db.rollback()
-                return jsonify({'error': '环境不存在'}), 400
-
-        # 创建Token
-        token = Token(
-            name=name,
-            user_id=session['user_id'],
-            environment_id=environment_id
-        )
+    name = data.get('name', '').strip()
+    if not name:
+        return jsonify({'error': 'Token名称不能为空'}), 400
+    with db_manager.get_session() as session_db:
+        _lock_token_form(session_db, data)
+        token = Token(name=name, user_id=session['user_id'])
+        _apply_token_form(session_db, token, data, replace_apps=True)
         session_db.add(token)
         session_db.flush()
-
-        # 添加应用权限
-        for app_id in app_ids:
-            perm = AppPermission(token_id=token.id, application_id=app_id)
-            session_db.add(perm)
-
+        result = {'token': token.token, 'id': token.id, 'uid': token.uid}
         session_db.commit()
-        return jsonify({'token': token.token, 'id': token.id})
-    finally:
-        session_db.close()
+        return jsonify(result)
+
 
 @app.route('/admin/api/tokens/<int:token_id>', methods=['PATCH'])
 @admin_required
 def update_token(token_id):
-    """更新Token"""
-    data = request.json
-    session_db = db_manager.get_session()
-    try:
-        token = session_db.query(Token).filter_by(id=token_id).first()
-        if not token:
-            return jsonify({'error': 'Token不存在'}), 404
-
+    data = request.get_json() or {}
+    with db_manager.get_session() as session_db:
+        token = _lock_token_form(session_db, data, token_id)
+        _apply_token_form(session_db, token, data, replace_apps=False)
         if 'enabled' in data:
             token.enabled = data['enabled']
-
-        if 'environment_id' in data:
-            environment_id = data.get('environment_id')
-            if environment_id in ('', None):
-                token.environment_id = None
-            else:
-                try:
-                    environment_id = int(environment_id)
-                except (TypeError, ValueError):
-                    return jsonify({'error': 'environment_id 必须是整数'}), 400
-                if not _lock_environment_in_tx(session_db, environment_id):
-                    session_db.rollback()
-                    return jsonify({'error': '环境不存在'}), 400
-                token.environment_id = environment_id
-
         session_db.commit()
         return jsonify({'success': True})
-    finally:
-        session_db.close()
+
 
 @app.route('/admin/api/tokens/<int:token_id>', methods=['DELETE'])
 @admin_required
@@ -628,6 +637,7 @@ def delete_token(token_id):
     """删除Token"""
     session_db = db_manager.get_session()
     try:
+        session_db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         token = session_db.query(Token).filter_by(id=token_id).first()
         if not token:
             return jsonify({'error': 'Token不存在'}), 404
@@ -644,6 +654,7 @@ def get_token_apps(token_id):
     """获取Token授权的应用"""
     session_db = db_manager.get_session()
     try:
+        session_db.connection().exec_driver_sql("BEGIN")
         token = session_db.query(Token).filter_by(id=token_id).first()
         if not token:
             return jsonify({'error': 'Token不存在'}), 404
@@ -651,75 +662,43 @@ def get_token_apps(token_id):
         apps = session_db.query(Application).join(AppPermission).filter(
             AppPermission.token_id == token_id
         ).all()
-        return jsonify([{
+        result = jsonify([{
             'id': app.id,
+            'uid': app.uid,
             'display_name': app.display_name,
             'category': app.category,
             'name': app.name
         } for app in apps])
+        # 即使授权列表为空，前端也能核对该列表所属的 Token 身份。
+        result.headers['X-Token-Uid'] = token.uid
+        return result
     finally:
         session_db.close()
+
 
 @app.route('/admin/api/tokens/<int:token_id>/apps', methods=['PUT'])
 @admin_required
 def update_token_apps(token_id):
-    """更新Token授权的应用（可选同时更新环境绑定；两者同一事务提交）
-
-    请求体：{"app_ids": [...], "environment_id": <int|null>}
-    - 未提交 environment_id 字段时保持原有绑定不变（兼容旧客户端）
-    - 先完成全部校验，再在同一事务里更新绑定与授权，一起提交
-    """
+    """替换应用授权，可同时绑定/解绑环境。省略 environment_id 时保留原绑定。"""
     data = request.get_json() or {}
+    if 'app_ids' not in data:
+        return jsonify({'error': '请提供 app_ids'}), 400
     session_db = db_manager.get_session()
     try:
-        app_ids = data.get('app_ids', [])
-        if not isinstance(app_ids, list):
-            return jsonify({'error': 'app_ids必须是数组'}), 400
-        app_ids = list(dict.fromkeys(app_ids))
-
-        token = session_db.query(Token).filter_by(id=token_id).first()
-        if not token:
-            return jsonify({'error': 'Token不存在'}), 404
-
-        valid_app_ids = {
-            app.id for app in session_db.query(Application).filter(Application.id.in_(app_ids)).all()
-        } if app_ids else set()
-        invalid_app_ids = sorted(set(app_ids) - valid_app_ids)
-        if invalid_app_ids:
-            return jsonify({'error': f'应用不存在: {invalid_app_ids}'}), 400
-
-        has_env_field = 'environment_id' in data
-        new_env_id = token.environment_id
-        if has_env_field:
-            raw_env = data.get('environment_id')
-            if raw_env in ('', None):
-                new_env_id = None
-            else:
-                try:
-                    new_env_id = int(raw_env)
-                except (TypeError, ValueError):
-                    return jsonify({'error': 'environment_id 必须是整数'}), 400
-                if not _lock_environment_in_tx(session_db, new_env_id):
-                    session_db.rollback()
-                    return jsonify({'error': '环境不存在'}), 400
-
-        # 全部校验通过后，同一事务内更新绑定与授权
-        if has_env_field:
-            token.environment_id = new_env_id
-        session_db.query(AppPermission).filter_by(token_id=token_id).delete(synchronize_session=False)
-        for app_id in app_ids:
-            session_db.add(AppPermission(token_id=token_id, application_id=app_id))
+        token = _lock_token_form(session_db, data, token_id)
+        _apply_token_form(session_db, token, data, replace_apps=True)
+        result = {'success': True, 'environment_id': token.environment_id,
+                  'app_count': len(token.app_permissions)}
         session_db.commit()
-        return jsonify({
-            'success': True,
-            'environment_id': token.environment_id,
-            'app_count': len(app_ids),
-        })
-    except Exception as e:
+        return jsonify(result)
+    except PermissionFormError:
+        raise
+    except Exception:
         session_db.rollback()
-        return jsonify({'error': str(e)}), 400
+        return jsonify({'error': '权限保存失败，未修改绑定及授权'}), 400
     finally:
         session_db.close()
+
 
 # ===== 模拟环境（Environment）API =====
 

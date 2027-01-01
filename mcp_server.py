@@ -20,7 +20,7 @@ from fastmcp import FastMCP
 from pydantic import BaseModel
 from models import db_manager, ApplicationTemplate, Action, ActionParameter, Application
 from ai_generator import ai_generator
-from environment_service import environment_service
+from environment_service import environment_service, StaleAuthorization
 from version import get_version
 from logger_utils import mcp_logger
 
@@ -62,23 +62,15 @@ class SimulatorEngine:
     def __init__(self):
         self.db = db_manager
 
-    def process_request(self, category: str, product: str, action: str, params: Dict[str, Any], token: str, ip_address: str = None) -> Dict[str, Any]:
+    def process_request(self, category: str, product: str, action: str, params: Dict[str, Any], token: str, ip_address: str = None,
+                        *, authorization=None) -> Dict[str, Any]:
         """处理模拟请求"""
-
-        # 验证Token
-        token_info = self.db.validate_token(token)
-        if not token_info:
+        token_info, app, allowed = authorization or self.db.resolve_request(token, category, product)
+        if not token_info or token_info['token'] != token:
             return {"error": "Invalid token", "code": 401}
-
-        # 获取应用
-        app = self.db.get_application_by_path(category, product)
-        if not app:
+        if not app or (app.category, app.name) != (category, product):
             return {"error": f"Application {category}/{product} not found", "code": 404}
-
-        # 检查权限
-        apps = self.db.get_token_applications(token)
-        app_ids = [a.id for a in apps]
-        if app.id not in app_ids:
+        if not allowed:
             return {"error": "Access denied", "code": 403}
 
         # 解析模板
@@ -121,9 +113,11 @@ class SimulatorEngine:
                     params,
                     model_name=getattr(ai_generator, 'model', None),
                 )
-            except Exception as exc:  # 环境上下文失败不阻断调用
-                mcp_logger.error(f"environment context assembly failed: {exc}")
-                env_context = None
+            except StaleAuthorization:
+                return {"error": "Access changed", "code": 403}
+            except Exception as exc:
+                mcp_logger.error(f"environment context assembly failed: {type(exc).__name__}")
+                return {"error": "Environment context unavailable", "code": 503}
 
         # 生成响应（传递应用完整信息和动作定义）
         response = ai_generator.generate_response(
@@ -139,17 +133,17 @@ class SimulatorEngine:
                     app_uid=getattr(app, 'uid', None),
                 )
             except Exception as exc:
-                mcp_logger.error(f"environment memory write failed: {exc}")
+                mcp_logger.error(f"environment memory write failed: {type(exc).__name__}")
 
-        # 记录日志
-        self.db.log_action(
-            token_id=token_info['id'],
-            app_id=app.id,
-            action=action,
-            params=params,
-            response=response,
-            ip=ip_address
-        )
+        # 审计独立落库，写锁超时等故障不覆盖已生成的响应。
+        try:
+            self.db.log_action(
+                token_id=token_info['id'], app_id=app.id, action=action,
+                params=params, response=response, ip=ip_address,
+                token_uid=token_info['uid'], app_uid=app.uid,
+            )
+        except Exception as exc:
+            mcp_logger.error(f"audit write failed: {type(exc).__name__}")
 
         return response
 
@@ -308,7 +302,8 @@ def handle_mcp_request(data: dict, session_id: str = None, app_context: dict = N
                     tool_name,  # 工具名称就是action名称
                     arguments,
                     token,
-                    ip_address
+                    ip_address,
+                    authorization=app_context.get('authorization'),
                 )
 
                 # 判断是否成功
@@ -346,6 +341,9 @@ def handle_mcp_request(data: dict, session_id: str = None, app_context: dict = N
                     app_path=app_path
                 )
                 raise
+
+    elif method == 'resources/list':
+        return {"jsonrpc": "2.0", "id": request_id, "result": {"resources": []}}
 
     # 处理 ping 方法（心跳检测）
     elif method == 'ping':
@@ -410,7 +408,8 @@ def handle_product_endpoint(product_path):
         return jsonify({"error": "Token required"}), 401
 
     # 验证应用是否存在
-    app_obj = db_manager.get_application_by_path(category, product)
+    authorization = db_manager.resolve_request(token, category, product)
+    _, app_obj, allowed = authorization
     if not app_obj:
         mcp_logger.log_mcp_request(
             method=request.method,
@@ -427,9 +426,7 @@ def handle_product_endpoint(product_path):
 
     if request.method == 'GET':
         # GET请求返回应用信息
-        apps = db_manager.get_token_applications(token)
-        app_ids = [app.id for app in apps]
-        if app_obj.id not in app_ids:
+        if not allowed:
             mcp_logger.log_auth_failure(
                 reason="Access denied - token not authorized for this app",
                 token=token,
@@ -464,9 +461,7 @@ def handle_product_endpoint(product_path):
         # POST请求处理MCP协议
 
         # 验证Token权限（与GET请求保持一致的安全检查）
-        apps = db_manager.get_token_applications(token)
-        app_ids = [app.id for app in apps]
-        if app_obj.id not in app_ids:
+        if not allowed:
             mcp_logger.log_auth_failure(
                 reason="Access denied - token not authorized for this app",
                 token=token,
@@ -492,6 +487,7 @@ def handle_product_endpoint(product_path):
         # 创建应用上下文
         app_context = {
             'app': app_obj,
+            'authorization': authorization,
             'token': token,
             'ip_address': request.remote_addr
         }

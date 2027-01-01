@@ -25,10 +25,10 @@
 
 ### 从当前工作副本构建
 
-在仓库根目录执行。v2.13.0-rc.2 启动的仍是 Legacy 服务，独立 PoC 不随服务启动。模型可在管理后台配置，`.env` 可选。
+在仓库根目录执行。v2.13.0-rc.6 启动的仍是 Legacy 服务，独立 PoC 不随服务启动。模型可在管理后台配置，`.env` 可选。
 
 ```bash
-export UNIMCPSIM_VERSION=2.13.0-rc.2
+export UNIMCPSIM_VERSION=2.13.0-rc.6
 export UNIMCPSIM_IMAGE="unimcpsim:$UNIMCPSIM_VERSION"
 docker compose up -d --build
 docker compose ps
@@ -44,7 +44,7 @@ docker compose ps
 ### 指定版本和基础镜像
 
 ```bash
-docker build --build-arg VERSION=2.13.0-rc.2 -t unimcpsim:2.13.0-rc.2 .
+docker build --build-arg VERSION=2.13.0-rc.6 -t unimcpsim:2.13.0-rc.6 .
 ```
 
 内网构建可加 `--build-arg USE_CHINA_MIRRORS=true` 启用国内镜像源，或用 `--build-arg PYTHON_IMAGE=python:3.11-slim` 指定可用基础镜像。构建参数 `VERSION` 写入 OCI 标签，运行时版本来自 `version.py`。
@@ -83,7 +83,7 @@ docker run -d \
   --name unimcpsim \
   -p 9090:9090 \
   -p 9091:9091 \
-  unimcpsim:2.13.0-rc.2
+  unimcpsim:2.13.0-rc.6
 
 # 完整配置运行
 docker run -d \
@@ -94,7 +94,7 @@ docker run -d \
   -v $(pwd)/data:/app/data \
   -v $(pwd)/logs:/app/logs \
   -e TZ=Asia/Shanghai \
-  unimcpsim:2.13.0-rc.2
+  unimcpsim:2.13.0-rc.6
 ```
 
 ## 配置说明
@@ -173,7 +173,7 @@ docker compose start
 先按上文从当前分支构建镜像。使用已发布的上游镜像时，将 `IMAGE` 改为实际拉取的完整镜像名和固定标签，例如 `ghcr.io/flagify-com/unimcpsim:sha-8ff8e19`。
 
 ```bash
-IMAGE=unimcpsim:2.13.0-rc.2
+IMAGE=unimcpsim:2.13.0-rc.6
 docker save "$IMAGE" | gzip > unimcpsim.tar.gz
 sha256sum unimcpsim.tar.gz > SHA256SUMS
 ```
@@ -186,7 +186,7 @@ sha256sum unimcpsim.tar.gz > SHA256SUMS
 set -e
 sha256sum -c SHA256SUMS
 gunzip -c unimcpsim.tar.gz | docker load
-export UNIMCPSIM_IMAGE=unimcpsim:2.13.0-rc.2
+export UNIMCPSIM_IMAGE=unimcpsim:2.13.0-rc.6
 docker compose up -d --no-build --pull never
 docker compose ps
 ```
@@ -300,7 +300,7 @@ sudo chown -R 1000:1000 ./data ./logs
 ```bash
 # 清理构建缓存后重试
 docker builder prune -f
-docker build --no-cache --build-arg VERSION=2.13.0-rc.2 -t unimcpsim:2.13.0-rc.2 .
+docker build --no-cache --build-arg VERSION=2.13.0-rc.6 -t unimcpsim:2.13.0-rc.6 .
 ```
 
 ## 生产环境建议

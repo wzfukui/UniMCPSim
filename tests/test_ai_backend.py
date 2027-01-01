@@ -22,6 +22,7 @@ class AIBackendTester:
     def __init__(self):
         self.passed_tests = 0
         self.failed_tests = 0
+        self.skipped_tests = 0
 
     def test_action_generation(self) -> bool:
         """测试1: AI动作生成功能"""
@@ -34,6 +35,7 @@ class AIBackendTester:
             print("⚠️ AI功能未启用，请检查环境变量或数据库配置")
             print("   需要配置: OPENAI_API_KEY 或通过Web界面配置")
             print("   跳过AI测试...")
+            self.skipped_tests += 1
             return True
 
         print("\n1.1 测试生成防火墙管理动作...")
@@ -119,12 +121,11 @@ class AIBackendTester:
 
             except json.JSONDecodeError as e:
                 print(f"❌ JSON解析失败: {e}")
-                print(f"   返回内容: {result[:200]}...")
                 self.failed_tests += 1
                 return False
 
         except Exception as e:
-            print(f"❌ AI动作生成异常: {e}")
+            print(f"❌ AI动作生成异常: {type(e).__name__}")
             self.failed_tests += 1
             return False
 
@@ -139,6 +140,7 @@ class AIBackendTester:
         # 检查AI是否启用
         if not ai_generator.enabled:
             print("⚠️ AI功能未启用，跳过测试...")
+            self.skipped_tests += 1
             return True
 
         print("\n2.1 测试生成威胁情报查询响应...")
@@ -183,25 +185,23 @@ class AIBackendTester:
             )
 
             # 验证响应
-            if isinstance(response, dict):
+            if isinstance(response, dict) and 'error' not in response:
                 print("✅ AI响应生成成功")
                 print(f"   响应字段: {list(response.keys())}")
 
                 # 检查是否包含常见字段
                 if 'ip' in response or 'success' in response or 'reputation' in response:
                     print("   ✅ 响应包含预期字段")
-                    self.passed_tests += 1
                 else:
                     print("   ⚠️ 响应格式可能不符合预期")
-                    self.passed_tests += 1  # 仍然算通过，因为AI生成的格式可能不同
 
             else:
-                print(f"❌ 响应格式错误，不是字典类型: {type(response)}")
+                print("❌ 响应格式错误或 AI 生成失败")
                 self.failed_tests += 1
                 return False
 
         except Exception as e:
-            print(f"❌ AI响应模拟异常: {e}")
+            print(f"❌ AI响应模拟异常: {type(e).__name__}")
             self.failed_tests += 1
             return False
 
@@ -249,17 +249,18 @@ class AIBackendTester:
                 action_def=action_def
             )
 
-            if isinstance(response, dict):
+            if isinstance(response, dict) and 'error' not in response:
                 print("✅ 企业微信响应生成成功")
-                print(f"   响应示例: {json.dumps(response, ensure_ascii=False, indent=2)[:200]}...")
                 self.passed_tests += 1
             else:
-                print(f"❌ 响应格式错误")
+                print("❌ 响应格式错误或 AI 生成失败")
                 self.failed_tests += 1
+                return False
 
         except Exception as e:
-            print(f"❌ 生成响应异常: {e}")
+            print(f"❌ 生成响应异常: {type(e).__name__}")
             self.failed_tests += 1
+            return False
 
         return True
 
@@ -280,12 +281,14 @@ class AIBackendTester:
             # 重载配置
             ai_generator.reload_config()
 
+            if not ai_generator.model or ai_generator.enabled != (ai_generator.client is not None):
+                raise ValueError("重载后的模型名或客户端状态异常")
             print(f"   重载后配置: model={ai_generator.model}, enabled={ai_generator.enabled}")
             print("✅ 配置重载功能正常")
             self.passed_tests += 1
 
         except Exception as e:
-            print(f"❌ 配置重载异常: {e}")
+            print(f"❌ 配置重载异常: {type(e).__name__}")
             self.failed_tests += 1
             return False
 
@@ -347,13 +350,14 @@ class AIBackendTester:
         print("\n" + "="*60)
         print("测试总结")
         print("="*60)
-        total = self.passed_tests + self.failed_tests
+        total = self.passed_tests + self.failed_tests + self.skipped_tests
         print(f"总测试数: {total}")
         print(f"✅ 通过: {self.passed_tests}")
         print(f"❌ 失败: {self.failed_tests}")
+        print(f"⏭ 跳过: {self.skipped_tests}")
 
         if self.failed_tests == 0:
-            print("\n🎉 所有测试通过!")
+            print("\n已执行的测试均通过")
         else:
             print(f"\n⚠️ 有 {self.failed_tests} 个测试失败")
 

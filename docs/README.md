@@ -43,7 +43,7 @@
 
 ## 📊 文档版本
 
-当前项目版本 **v2.13.0-rc.2**。默认服务仍使用 Legacy 协议，双时代状态见[独立 PoC 验收记录](../poc/dual-era-sdk/README.md)。
+当前项目版本 **v2.13.0-rc.6**。默认服务仍使用 Legacy 协议，双时代状态见[独立 PoC 验收记录](../poc/dual-era-sdk/README.md)。
 
 ## 💡 贡献文档
 

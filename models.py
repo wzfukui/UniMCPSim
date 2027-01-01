@@ -8,6 +8,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 from sqlalchemy import create_engine, Column, String, Text, DateTime, Boolean, Integer, ForeignKey, JSON
+from sqlalchemy import MetaData, Table, inspect
+from sqlalchemy.schema import CreateTable
 from sqlalchemy.orm import sessionmaker, relationship, Session, declarative_base
 from pydantic import BaseModel, Field
 
@@ -32,6 +34,8 @@ class Token(Base):
     __tablename__ = 'tokens'
 
     id = Column(Integer, primary_key=True)
+    # 权限表单只传独立的公开身份，不以访问凭据作为对象版本。
+    uid = Column(String(36), unique=True, index=True, nullable=False, default=lambda: str(uuid.uuid4()))
     token = Column(String(64), unique=True, nullable=False, default=lambda: str(uuid.uuid4()))
     name = Column(String(100), nullable=False)
     user_id = Column(Integer, ForeignKey('users.id'), nullable=False)
@@ -52,7 +56,7 @@ class Application(Base):
 
     id = Column(Integer, primary_key=True)
     # 不可复用的身份标识：SQLite 删除后整数主键可能被新应用复用，在途调用写回时按 uid 核对
-    uid = Column(String(36), unique=True, nullable=False, default=lambda: str(uuid.uuid4()))
+    uid = Column(String(36), unique=True, index=True, nullable=False, default=lambda: str(uuid.uuid4()))
     name = Column(String(50), unique=True, nullable=False)  # e.g., "WeChat"
     category = Column(String(50), nullable=False)  # e.g., "IM"
     display_name = Column(String(100), nullable=False)
@@ -101,7 +105,7 @@ class Environment(Base):
 
     id = Column(Integer, primary_key=True)
     # 不可复用的身份标识：SQLite 整数主键可能被复用，在途调用按 uid 校验环境身份
-    uid = Column(String(36), unique=True, nullable=False, default=lambda: str(uuid.uuid4()))
+    uid = Column(String(36), unique=True, index=True, nullable=False, default=lambda: str(uuid.uuid4()))
     # 版本：清空记忆或修改环境提示词后递增；组装上下文时记录，写回时核对
     version = Column(Integer, nullable=False, default=1)
     name = Column(String(100), unique=True, nullable=False)
@@ -196,80 +200,100 @@ class DatabaseManager:
         # 确保 data 目录存在
         import os
         db_dir = os.path.dirname(db_url.replace('sqlite:///', ''))
-        if db_dir and not os.path.exists(db_dir):
+        if db_dir:
             os.makedirs(db_dir, exist_ok=True)
 
         self.engine = create_engine(db_url, echo=False)
-        Base.metadata.create_all(self.engine)
         self.SessionLocal = sessionmaker(bind=self.engine)
 
-        # 数据库迁移：为旧表添加新字段
-        self._migrate_llm_config_table()
-        self._migrate_environment_columns()
+        # SQLite 默认不会为检查表结构的 SELECT 或 DDL 自动开启事务。
+        # 必须在 create_all 首次检查前排队，避免多实例同时补列；失败则整体回滚。
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            Base.metadata.create_all(conn)
+            self._migrate_llm_config_table(conn)
+            self._migrate_environment_columns(conn)
+            self._protect_permissions(conn)
 
-    def _migrate_environment_columns(self):
-        """旧库兼容迁移（每一步都可重复执行；中断后重启可继续补齐）
+    @staticmethod
+    def _migrate_environment_columns(conn):
+        run = conn.exec_driver_sql
+        if 'environment_id' not in {c['name'] for c in inspect(conn).get_columns('tokens')}:
+            run("ALTER TABLE tokens ADD COLUMN environment_id INTEGER")
+        if 'version' not in {c['name'] for c in inspect(conn).get_columns('environments')}:
+            run("ALTER TABLE environments ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+        run("UPDATE environments SET version = 1 WHERE version IS NULL OR version < 1")
 
-        步骤互相独立：补列只在缺列时执行；空值回填、唯一索引、版本有效性每次都检查，
-        因此中途失败（列已加但回填/索引未完成）后再次启动不会跳过剩余修复。
-        """
-        from sqlalchemy import text, inspect
+        for table in ('environments', 'applications', 'tokens'):
+            uid = next((c for c in inspect(conn).get_columns(table) if c['name'] == 'uid'), None)
+            if uid is None:
+                # SQLite 对已有行的表补 NOT NULL 列需要常量默认值，回填后用触发器拒绝空值。
+                run(f"ALTER TABLE {table} ADD COLUMN uid VARCHAR(36) NOT NULL DEFAULT ''")
 
-        tables = set(inspect(self.engine).get_table_names())
-        with self.engine.connect() as conn:
-            if 'tokens' in tables:
-                cols = {c['name'] for c in inspect(self.engine).get_columns('tokens')}
-                if 'environment_id' not in cols:
-                    conn.execute(text("ALTER TABLE tokens ADD COLUMN environment_id INTEGER"))
-                conn.commit()
+            index = f"ix_{table}_uid"
+            owner = run("SELECT tbl_name FROM sqlite_master WHERE type = 'index' "
+                        "AND name = ? COLLATE NOCASE", (index,)).scalar()
+            if owner is not None:
+                if owner.lower() != table:
+                    raise RuntimeError(f"索引 {index} 被其他表占用，迁移已取消")
+                # 必须是无条件、唯一、仅含 uid 的索引，不能只判断名称。
+                existing = next(i for i in run(f"PRAGMA index_list({table})") if i[1].lower() == index)
+                keys = [(c[2], c[4]) for c in run(f"PRAGMA index_xinfo({index})") if c[5]]
+                if existing[1] != index or not existing[2] or existing[4] or keys != [('uid', 'BINARY')]:
+                    run(f"DROP INDEX {index}")
 
-            if 'environments' in tables:
-                cols = {c['name'] for c in inspect(self.engine).get_columns('environments')}
-                if 'uid' not in cols:
-                    conn.execute(text("ALTER TABLE environments ADD COLUMN uid VARCHAR(36)"))
-                if 'version' not in cols:
-                    conn.execute(text("ALTER TABLE environments ADD COLUMN version INTEGER DEFAULT 1"))
-                conn.commit()
-                # 以下步骤每次启动都检查：空 uid 回填 → 唯一索引 → 无效 version 置 1
-                conn.execute(text("UPDATE environments SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL"))
-                conn.commit()
-                conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_environments_uid ON environments(uid)"))
-                conn.execute(text("UPDATE environments SET version = 1 WHERE version IS NULL OR version < 1"))
-                conn.commit()
+            # 重复身份仅保留最早一行。正常 UID 在反复启动时不变。
+            run(f"""UPDATE {table} SET uid = lower(hex(randomblob(16)))
+                WHERE uid IS NULL OR trim(uid, char(9,10,11,12,13,32)) = ''
+                   OR id NOT IN (SELECT min(id) FROM {table} GROUP BY uid)""")
+            if uid is not None and uid['nullable']:
+                DatabaseManager._require_uid(conn, table)
+            run(f"CREATE UNIQUE INDEX IF NOT EXISTS {index} ON {table}(uid)")
+            for op in ('INSERT', 'UPDATE OF uid'):
+                run(f"""CREATE TRIGGER IF NOT EXISTS check_{table}_uid_{op.split()[0]}
+                    BEFORE {op} ON {table}
+                    WHEN trim(NEW.uid, char(9,10,11,12,13,32)) = ''
+                    BEGIN SELECT RAISE(ABORT, 'uid required'); END""")
 
-            if 'applications' in tables:
-                cols = {c['name'] for c in inspect(self.engine).get_columns('applications')}
-                if 'uid' not in cols:
-                    conn.execute(text("ALTER TABLE applications ADD COLUMN uid VARCHAR(36)"))
-                conn.commit()
-                conn.execute(text("UPDATE applications SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL"))
-                conn.commit()
-                conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_applications_uid ON applications(uid)"))
-                conn.commit()
+    @staticmethod
+    def _require_uid(conn, name):
+        """修复曾经补成可空列的旧库。兼容不支持 ALTER COLUMN 的 SQLite。"""
+        run = conn.exec_driver_sql
+        # 以实际旧表为准保留原字段和约束，单独保存显式索引及触发器。
+        table = Table(name, MetaData(), autoload_with=conn)
+        table.c.uid.nullable = False
+        extra_ddl = run("""SELECT sql FROM sqlite_master WHERE tbl_name = ?
+                          AND type IN ('index', 'trigger') AND sql IS NOT NULL""", (name,)).scalars().all()
+        columns = ', '.join(conn.dialect.identifier_preparer.quote(c.name)
+                            for c in table.columns if c.computed is None)
+        run(f"CREATE TEMP TABLE uid_backup AS SELECT {columns} FROM {name}")
+        run(f"DROP TABLE {name}")
+        conn.execute(CreateTable(table))
+        run(f"INSERT INTO {name} ({columns}) SELECT {columns} FROM temp.uid_backup")
+        run("DROP TABLE temp.uid_backup")
+        for ddl in extra_ddl:
+            run(ddl)
 
-    def _migrate_llm_config_table(self):
-        """迁移 llm_config 表，添加新字段"""
-        from sqlalchemy import text, inspect
+    @staticmethod
+    def _protect_permissions(conn):
+        """清掉历史孤儿授权，并覆盖未启用外键的旧库和绕开 ORM 级联的删除。"""
+        run = conn.exec_driver_sql
+        for table, key in (('applications', 'application_id'), ('tokens', 'token_id')):
+            run(f"DELETE FROM app_permissions WHERE NOT EXISTS "
+                f"(SELECT 1 FROM {table} WHERE id = app_permissions.{key})")
+            run(f"""CREATE TRIGGER IF NOT EXISTS cleanup_{table}_permissions
+                AFTER DELETE ON {table}
+                BEGIN DELETE FROM app_permissions WHERE {key} = OLD.id; END""")
 
-        inspector = inspect(self.engine)
-        if 'llm_config' not in inspector.get_table_names():
-            return  # 表不存在，无需迁移
-
-        columns = [col['name'] for col in inspector.get_columns('llm_config')]
-
-        with self.engine.connect() as conn:
-            # 添加 name 字段
-            if 'name' not in columns:
-                conn.execute(text("ALTER TABLE llm_config ADD COLUMN name VARCHAR(100) DEFAULT '默认配置'"))
-                conn.commit()
-
-            # 添加 is_active 字段
-            if 'is_active' not in columns:
-                conn.execute(text("ALTER TABLE llm_config ADD COLUMN is_active BOOLEAN DEFAULT 0"))
-                conn.commit()
-                # 将第一条记录设为启用
-                conn.execute(text("UPDATE llm_config SET is_active = 1 WHERE id = (SELECT MIN(id) FROM llm_config)"))
-                conn.commit()
+    @staticmethod
+    def _migrate_llm_config_table(conn):
+        columns = {c['name'] for c in inspect(conn).get_columns('llm_config')}
+        run = conn.exec_driver_sql
+        if 'name' not in columns:
+            run("ALTER TABLE llm_config ADD COLUMN name VARCHAR(100) DEFAULT '默认配置'")
+        if 'is_active' not in columns:
+            run("ALTER TABLE llm_config ADD COLUMN is_active BOOLEAN DEFAULT 0")
+            run("UPDATE llm_config SET is_active = 1 WHERE id = (SELECT MIN(id) FROM llm_config)")
 
     def get_session(self) -> Session:
         """获取数据库会话"""
@@ -297,25 +321,41 @@ class DatabaseManager:
         # 创建默认提示词模板
         self.create_default_prompts()
 
-    def validate_token(self, token_str: str) -> Optional[dict]:
-        """验证Token，返回Token信息字典"""
-        session = self.get_session()
-        try:
-            token = session.query(Token).filter_by(token=token_str, enabled=True).first()
-            if token:
-                token.last_used = datetime.now(timezone.utc)
-                session.commit()
-                # 返回Token的基本信息而不是对象，避免session问题
-                return {
-                    'id': token.id,
-                    'token': token.token,
-                    'name': token.name,
-                    'user_id': token.user_id,
-                    'environment_id': token.environment_id
-                }
+    @staticmethod
+    def _token_info(session, token_str):
+        # 在同一条查询中固定 Token 与所绑定环境的身份；不在 commit 后重新加载对象。
+        row = (session.query(Token, Environment.uid)
+               .outerjoin(Environment, Environment.id == Token.environment_id)
+               .filter(Token.token == token_str, Token.enabled.is_(True)).first())
+        if row is None:
             return None
-        finally:
-            session.close()
+        token, env_uid = row
+        return {
+            'id': token.id, 'uid': token.uid, 'token': token.token,
+            'name': token.name, 'user_id': token.user_id,
+            'environment_id': token.environment_id, 'environment_uid': env_uid,
+        }
+
+    def validate_token(self, token_str: str) -> Optional[dict]:
+        """验证 Token 并更新使用时间。"""
+        with self.get_session() as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            info = self._token_info(session, token_str)
+            if info:
+                session.query(Token).filter_by(id=info['id']).update(
+                    {Token.last_used: datetime.now(timezone.utc)})
+                session.commit()
+            return info
+
+    def resolve_request(self, token_str: str, category: str, name: str):
+        """入口鉴权快照。路由与工具调用共用此次确认的身份，避免重新按路径解析到新对象。"""
+        with self.get_session() as session:
+            session.connection().exec_driver_sql("BEGIN")
+            info = self._token_info(session, token_str)
+            app = session.query(Application).filter_by(category=category, name=name, enabled=True).first()
+            allowed = bool(info and app and session.query(AppPermission.id).filter_by(
+                token_id=info['id'], application_id=app.id).first())
+            return info, app, allowed
 
     def get_token_applications(self, token_str: str) -> List[Application]:
         """获取Token可访问的应用列表"""
@@ -349,10 +389,19 @@ class DatabaseManager:
             session.close()
 
     def log_action(self, token_id: Optional[int], app_id: Optional[int],
-                   action: str, params: Dict, response: Dict, ip: Optional[str] = None):
-        """记录操作日志"""
+                   action: str, params: Dict, response: Dict, ip: Optional[str] = None,
+                   *, token_uid=None, app_uid=None):
+        """同一写事务记录使用时间和审计，避免日志指向同 ID 的重建对象。"""
         session = self.get_session()
         try:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            if token_uid is not None:
+                updated = session.query(Token).filter_by(id=token_id, uid=token_uid).update(
+                    {Token.last_used: datetime.now(timezone.utc)})
+                if not updated:
+                    token_id = None
+            if app_uid is not None and not session.query(Application.id).filter_by(id=app_id, uid=app_uid).first():
+                app_id = None
             log = AuditLog(
                 token_id=token_id,
                 application_id=app_id,

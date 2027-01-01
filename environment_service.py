@@ -216,6 +216,10 @@ def extract_keywords(params: Any) -> List[str]:
 
 # ===== 服务 =====
 
+class StaleAuthorization(Exception):
+    """入口鉴权后，调用对象或权限已变化。"""
+
+
 class EnvironmentService:
     """模拟环境的读写、上下文组装与记忆管理。"""
 
@@ -287,6 +291,7 @@ class EnvironmentService:
     ) -> Dict[str, Any]:
         session = self.db.get_session()
         try:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             env = session.query(Environment).filter_by(id=env_id).first()
             if not env:
                 raise ValueError("环境不存在")
@@ -333,6 +338,7 @@ class EnvironmentService:
     def delete_environment(self, env_id: int) -> bool:
         session = self.db.get_session()
         try:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             env = session.query(Environment).filter_by(id=env_id).first()
             if not env:
                 return False
@@ -359,11 +365,12 @@ class EnvironmentService:
             token_ids = [t.id for t in session.query(Token).filter_by(environment_id=env_id).all()]
             app_ids = set()
             if token_ids:
-                # 覆盖应用统计与有效授权同口径：排除已删除或禁用的应用
+                # 覆盖应用统计与有效授权同口径：排除已删除或禁用的应用、禁用的 Token
                 rows = (
                     session.query(AppPermission.application_id)
                     .join(Application, AppPermission.application_id == Application.id)
-                    .filter(AppPermission.token_id.in_(token_ids), Application.enabled == True)  # noqa: E712
+                    .join(Token, AppPermission.token_id == Token.id)
+                    .filter(Token.environment_id == env_id, Token.enabled.is_(True), Application.enabled.is_(True))
                     .distinct()
                     .all()
                 )
@@ -432,7 +439,7 @@ class EnvironmentService:
         """把一次调用写入环境共享记忆。
 
         并发/身份保护（B2/B3）：
-        - 先做一次无害 UPDATE 取 SQLite 写锁（短事务只覆盖校验+落库，不跨 AI 调用），
+        - 先用 BEGIN IMMEDIATE 取 SQLite 写锁（短事务只覆盖校验+落库，不跨 AI 调用），
           避免「SELECT 通过后被清空/撤权/改绑/删除用户插入」的窗口；
         - 事务内核对：环境 uid+version（组装上下文时记录）、Token 仍在且启用且仍绑定该环境、
           Token 字符串与请求开始时一致（防 Token 删除重建后 ID 复用）、
@@ -458,17 +465,8 @@ class EnvironmentService:
 
         session = self.db.get_session()
         try:
-            # 短事务取写锁：SQLite 的 SELECT 不会开启写事务，这里用对目标环境行的无害 UPDATE
-            # 立即拿到 RESERVED 锁；其他写者（清空/改绑/删环境/撤权）必须等本事务结束。
-            locked = (
-                session.query(Environment)
-                .filter(Environment.id == env_id)
-                .update({Environment.version: Environment.version}, synchronize_session=False)
-            )
-            if not locked:
-                session.rollback()
-                return None
-
+            # 显式拿写锁，避免 ORM 自赋值触发环境 updated_at 自动更新。
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             env = session.query(Environment).filter_by(id=env_id).first()
             if not env or not env.enabled:
                 session.rollback()
@@ -486,6 +484,9 @@ class EnvironmentService:
             # 当前 Token：存在、启用、仍绑定该环境；若请求带 token 字符串则必须一致（防 ID 复用）
             token = session.query(Token).filter_by(id=token_id).first()
             if not token or not token.enabled or token.environment_id != env_id:
+                session.rollback()
+                return None
+            if token_info.get("uid") is not None and token.uid != token_info["uid"]:
                 session.rollback()
                 return None
             if token_str is not None and token.token != token_str:
@@ -620,22 +621,6 @@ class EnvironmentService:
         apps = session.query(Application).filter(Application.id.in_(ids)).all()
         return {a.id: (a.display_name or a.name) for a in apps}
 
-    def get_valid_token_app_ids(self, token_id, session=None) -> List[int]:
-        """Token 当前有效授权的应用 ID：与 MCP 调用同口径，应用必须存在且启用。"""
-        own = session is None
-        session = session or self.db.get_session()
-        try:
-            rows = (
-                session.query(AppPermission.application_id)
-                .join(Application, AppPermission.application_id == Application.id)
-                .filter(AppPermission.token_id == token_id, Application.enabled == True)  # noqa: E712
-                .all()
-            )
-            return [row[0] for row in rows]
-        finally:
-            if own:
-                session.close()
-
     @staticmethod
     def context_window_for_model(model_name: Optional[str]) -> int:
         name = (model_name or "").lower()
@@ -654,60 +639,69 @@ class EnvironmentService:
         usable = max(1200, int(window * 0.25))
         return min(HISTORY_TOKEN_BUDGET, usable)
 
-    def select_memories(
-        self,
-        env_id: int,
-        allowed_app_ids: Optional[Sequence[int]],
-        keywords: Sequence[str],
-        *,
-        budget_tokens: int = HISTORY_TOKEN_BUDGET,
-    ) -> List[Dict[str, Any]]:
-        """挑选环境记忆：最近 N 条 + 最多 5 条关键词相关；按预算裁剪，优先保相关。"""
-        session = self.db.get_session()
-        try:
-            query = session.query(EnvironmentMemory).filter_by(environment_id=env_id)
-            if allowed_app_ids is not None:
-                allowed = [int(a) for a in allowed_app_ids]
-                if not allowed:
-                    return []
-                query = query.filter(EnvironmentMemory.application_id.in_(allowed))
-            candidates = query.order_by(EnvironmentMemory.id.desc()).limit(300).all()
-            if not candidates:
-                return []
-            app_names = self._app_names(session, {c.application_id for c in candidates})
-            normalized_terms = [normalize_term(k) for k in keywords if normalize_term(k)]
+    def _read_context(self, token_info, app):
+        """在一个真实 SQLite 快照中重验身份并取齐数据，离开事务后再评分和渲染。"""
+        env_id = token_info["environment_id"]
+        with self.db.get_session() as session:
+            # sqlite3 传统事务模式下，仅 Session.begin() 不会为 SELECT 发出 BEGIN。
+            session.connection().exec_driver_sql("BEGIN")
+            token = session.query(Token).filter_by(
+                id=token_info.get("id"), uid=token_info.get("uid"), token=token_info.get("token"),
+                enabled=True, environment_id=env_id,
+            ).first()
+            if token is None or app is None:
+                raise StaleAuthorization
+            allowed = dict(session.query(Application.id, Application.uid)
+                           .join(AppPermission, AppPermission.application_id == Application.id)
+                           .filter(AppPermission.token_id == token.id, Application.enabled.is_(True)).all())
+            if not app.uid or allowed.get(app.id) != app.uid:
+                raise StaleAuthorization
+            env = session.query(Environment).filter_by(
+                id=env_id, uid=token_info.get("environment_uid")).first()
+            if env is None:
+                raise StaleAuthorization
+            if not env.enabled:
+                return None, [], {}
+            candidates = (session.query(EnvironmentMemory)
+                          .filter(EnvironmentMemory.environment_id == env_id,
+                                  EnvironmentMemory.application_id.in_(allowed.keys()))
+                          .order_by(EnvironmentMemory.id.desc()).limit(300).all())
+            names = self._app_names(session, {row.application_id for row in candidates})
+            return self._env_to_dict(env), candidates, names
 
-            scored = []
-            for row in candidates:
-                haystack = ((row.input or "") + " " + (row.output or "")).lower()
-                hits = sum(1 for term in normalized_terms if term in haystack)
-                if hits:
-                    scored.append((hits, row))
-            scored.sort(key=lambda pair: (pair[0], pair[1].id), reverse=True)
-            relevant = [row for _, row in scored[:RELEVANT_MEMORY_LIMIT]]
-            recent = candidates[:RECENT_MEMORY_LIMIT]
+    def select_memories(self, candidates, app_names, keywords, *, budget_tokens=HISTORY_TOKEN_BUDGET):
+        """在已按授权过滤的候选中选择最近及相关记忆，按预算优先保留相关项。"""
+        normalized_terms = [normalize_term(k) for k in keywords if normalize_term(k)]
 
-            priority: List[EnvironmentMemory] = []
-            seen_ids = set()
-            for row in relevant + recent:
-                if row.id in seen_ids:
-                    continue
-                seen_ids.add(row.id)
-                priority.append(row)
+        scored = []
+        for row in candidates:
+            haystack = ((row.input or "") + " " + (row.output or "")).lower()
+            hits = sum(1 for term in normalized_terms if term in haystack)
+            if hits:
+                scored.append((hits, row))
+        scored.sort(key=lambda pair: (pair[0], pair[1].id), reverse=True)
+        relevant = [row for _, row in scored[:RELEVANT_MEMORY_LIMIT]]
+        recent = candidates[:RECENT_MEMORY_LIMIT]
 
-            rendered = []
-            used = 0
-            for row in priority:  # relevant 在前：超预算时先保相关
-                line = self._render_memory(row, app_names)
-                cost = estimate_tokens(line)
-                if used + cost > budget_tokens:
-                    continue
-                used += cost
-                rendered.append((row.id, row.created_at, line))
-            rendered.sort(key=lambda item: (item[1] is None, item[1], item[0]))
-            return [{"id": i, "created_at": ts, "line": line} for i, ts, line in rendered]
-        finally:
-            session.close()
+        priority: List[EnvironmentMemory] = []
+        seen_ids = set()
+        for row in relevant + recent:
+            if row.id in seen_ids:
+                continue
+            seen_ids.add(row.id)
+            priority.append(row)
+
+        rendered = []
+        used = 0
+        for row in priority:  # relevant 在前：超预算时先保相关
+            line = self._render_memory(row, app_names)
+            cost = estimate_tokens(line)
+            if used + cost > budget_tokens:
+                continue
+            used += cost
+            rendered.append((row.id, row.created_at, line))
+        rendered.sort(key=lambda item: (item[1] is None, item[1], item[0]))
+        return [{"id": i, "created_at": ts, "line": line} for i, ts, line in rendered]
 
     @staticmethod
     def _render_memory(row: EnvironmentMemory, app_names: Dict[Any, str]) -> str:
@@ -746,13 +740,12 @@ class EnvironmentService:
         env_id = (token_info or {}).get("environment_id")
         if not env_id:
             return None
-        env = self.get_environment(env_id)
-        if not env or not env.get("enabled"):
+        env, candidates, names = self._read_context(token_info, app)
+        if env is None:
             return None
         keywords = extract_keywords(params)
-        allowed_apps = self.get_valid_token_app_ids(token_info.get("id"))
         budget = self.history_budget(self.context_window_for_model(model_name))
-        memories = self.select_memories(env_id, allowed_apps, keywords, budget_tokens=budget)
+        memories = self.select_memories(candidates, names, keywords, budget_tokens=budget)
 
         prompt_text = env["prompt"].strip()
         prompt_truncated = False
