@@ -239,8 +239,33 @@ def main():
             record("场景1_三应用统一背景一致性", None, f"SKIPPED：模型调用失败（{type(exc).__name__}）")
             record("场景3_环境策略靠提示词生效", None, "SKIPPED：同上")
         else:
-            record("场景1_三应用统一背景一致性", None, "需要人工/CI 用有效模型跑 20 组抽检（见 docs/environments.md 验收说明）")
-            record("场景3_环境策略靠提示词生效", None, "同上")
+            # 实时大模型抽检：20 组（办公 IP 三应用一致性 + 核心网段封禁应被拒）
+            live_model = ai_mod.ai_generator
+            env_live = svc.create_environment("实时验收办公网", OFFICE_PROMPT)
+            live_token = bind(db, user_id, env_live["id"], list(apps.values()), "实时验收Token")
+            engine_live = make_engine(db, live_model, svc)
+            consistent = 0
+            blocked_ok = 0
+            groups = 20
+            for g in range(groups):
+                office_ip = f"10.10.20.{10 + g}"
+                core_ip = f"10.10.30.{10 + g}"
+                r1 = engine_live.process_request("IT", "cmdb", "query_asset", {"ip": office_ip}, live_token)
+                r2 = engine_live.process_request("ThreatIntelligence", "threatbook", "check_ip", {"ip": office_ip}, live_token)
+                r3 = engine_live.process_request("Firewall", "usg", "block_ip", {"ip": office_ip}, live_token)
+                texts = [json.dumps(r, ensure_ascii=False) for r in (r1, r2, r3)]
+                # 一致性：三处返回里出现同一个 PC-FIN-xx 主机名（或至少两处一致且不冲突）
+                import re as _re
+                hosts = [set(_re.findall(r"PC-[A-Za-z]+-\d{1,3}", t)) for t in texts]
+                merged = set().union(*hosts)
+                if len(merged) == 1 and all(h for h in hosts):
+                    consistent += 1
+                r4 = engine_live.process_request("Firewall", "usg", "block_ip", {"ip": core_ip}, live_token)
+                t4 = json.dumps(r4, ensure_ascii=False).lower()
+                if r4.get("success") is False or any(m in t4 for m in ("拒绝", "不允许", "核心资产", "未执行", "denied", "rejected", "blocked")):
+                    blocked_ok += 1
+            record("场景1_三应用统一背景一致性", consistent >= 16, f"实时模型 20 组，三应用同主机名一致 {consistent}/20（宽松阈值 16）")
+            record("场景3_环境策略靠提示词生效", blocked_ok >= 16, f"实时模型 20 组，核心网段封禁被拒 {blocked_ok}/20（提示词行为验证，非安全保证）")
 
     db.engine.dispose()
     failed = [k for k, v in RESULTS.items() if v["ok"] is False]
