@@ -3,11 +3,22 @@
 UniMCPSim Version Information
 """
 
-__version__ = "2.13.0-rc.2"
-__version_info__ = (2, 13, 0, "rc", 2)
+__version__ = "2.13.0-rc.3"
+__version_info__ = (2, 13, 0, "rc", 3)
 
 # Version history
 VERSION_HISTORY = {
+    "2.13.0-rc.3": {
+        "date": "2027-01-01",
+        "features": [
+            "新增轻量「模拟环境 Environment」MVP：环境名称/提示词、可选 Token 绑定、自动维护的共享记忆",
+            "未绑定环境的老 Token 行为保持不变；绑定后同一 Token 的多个应用共享统一背景与记忆",
+            "新增两张表 environments / environment_memories 与 tokens.environment_id（含旧库自动补列）",
+            "新增模拟环境管理页与 API：一张表单卡片创建、示例提示词、记忆查看/删除/清空、Token 绑定环境下拉",
+            "上下文预算阶段一：最近 10 条 + 最多 5 条关键词相关，单条约 500 Token，历史约 4000 上限",
+            "双时代全量迁移仍未合入，默认服务继续使用 Legacy 协议"
+        ]
+    },
     "2.13.0-rc.2": {
         "date": "2026-12-30",
         "features": [

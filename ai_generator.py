@@ -147,7 +147,7 @@ class AIResponseGenerator:
         # 最后尝试：直接解析（会抛出原始错误）
         return json.loads(result)
 
-    def generate_response(self, app_info: Dict[str, Any], action: str, parameters: Dict[str, Any], action_def: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def generate_response(self, app_info: Dict[str, Any], action: str, parameters: Dict[str, Any], action_def: Optional[Dict[str, Any]] = None, environment_context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """生成模拟响应
 
         Args:
@@ -155,6 +155,7 @@ class AIResponseGenerator:
             action: 动作名称
             parameters: 用户调用参数
             action_def: 动作完整定义
+            environment_context: 可选的模拟环境上下文（environment_service 组装的环境提示词前缀与共享记忆）
         """
 
         # 检查配置是否有更新（支持多进程场景下的配置热切换）
@@ -162,10 +163,16 @@ class AIResponseGenerator:
 
         # 提取应用信息
         app_name = app_info.get('display_name', app_info.get('name', 'Unknown'))
+        env_name = (environment_context or {}).get('environment_name')
 
         # 如果AI未启用，返回默认响应
         if not self.enabled:
-            return self._generate_default_response(app_name, action, parameters)
+            response = self._generate_default_response(app_name, action, parameters)
+            if environment_context:
+                # 明确边界：AI 未启用时环境提示词与共享记忆不会生效，只返回通用默认结果
+                response['environment_name'] = env_name
+                response['environment_note'] = '未启用 AI 大模型，当前返回通用默认模拟结果；环境提示词与共享记忆未生效。'
+            return response
 
         try:
             # 从数据库获取响应生成提示词模板
@@ -225,6 +232,11 @@ class AIResponseGenerator:
 6. 如果用户提供了特殊要求，严格遵守这些要求
 
 直接返回JSON，不要任何其他说明文字。"""
+
+            # 模拟环境：在自定义模板渲染完成后统一注入，旧模板无需新增变量
+            # 顺序：系统级模拟要求 → 环境提示词 → 环境共享记忆 →（下文）当前应用/动作定义/本次请求
+            if environment_context and environment_context.get('prefix'):
+                prompt = environment_context['prefix'] + "\n\n" + prompt
 
             start_time = time.time()
 

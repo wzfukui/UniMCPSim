@@ -10,10 +10,11 @@ from flask import Flask, render_template, request, jsonify, session, redirect, u
 from flask_cors import CORS
 from dotenv import load_dotenv
 from sqlalchemy.exc import IntegrityError
-from models import db_manager, User, Token, Application, AppPermission, AuditLog, PromptTemplate
+from models import db_manager, User, Token, Application, AppPermission, AuditLog, PromptTemplate, Environment
 from auth_utils import hash_password, verify_password, login_required, admin_required
 from version import get_version
 from playground_service import playground_service
+from environment_service import environment_service, ENV_PROMPT_TOKEN_LIMIT, estimate_tokens
 
 # Load environment variables from .env file
 load_dotenv()
@@ -100,6 +101,12 @@ def change_password_page():
 def llm_config_page():
     """大模型配置页面"""
     return render_template('llm_config.html', username=session.get('username'), active_page='llm_config')
+
+@app.route('/admin/environments')
+@login_required
+def environments_page():
+    """模拟环境管理页面"""
+    return render_template('environments.html', username=session.get('username'), active_page='environments')
 
 @app.route('/admin/playground')
 @login_required
@@ -488,6 +495,7 @@ def get_tokens():
     session_db = db_manager.get_session()
     try:
         tokens = session_db.query(Token).all()
+        env_names = {e.id: e.name for e in session_db.query(Environment).all()}
         result = []
         for token in tokens:
             app_count = session_db.query(AppPermission).filter_by(token_id=token.id).count()
@@ -498,7 +506,9 @@ def get_tokens():
                 'enabled': token.enabled,
                 'created_at': token.created_at.isoformat(),
                 'last_used': token.last_used.isoformat() if token.last_used else None,
-                'app_count': app_count
+                'app_count': app_count,
+                'environment_id': token.environment_id,
+                'environment_name': env_names.get(token.environment_id)
             })
         return jsonify(result)
     finally:
@@ -527,10 +537,23 @@ def create_token():
         if invalid_app_ids:
             return jsonify({'error': f'应用不存在: {invalid_app_ids}'}), 400
 
+        # 可选：绑定模拟环境（绑定后才有统一背景与共享记忆；为空表示不绑定）
+        environment_id = data.get('environment_id')
+        if environment_id in ('', None):
+            environment_id = None
+        else:
+            try:
+                environment_id = int(environment_id)
+            except (TypeError, ValueError):
+                return jsonify({'error': 'environment_id 必须是整数'}), 400
+            if not session_db.query(Environment).filter_by(id=environment_id).first():
+                return jsonify({'error': '环境不存在'}), 400
+
         # 创建Token
         token = Token(
             name=name,
-            user_id=session['user_id']
+            user_id=session['user_id'],
+            environment_id=environment_id
         )
         session_db.add(token)
         session_db.flush()
@@ -558,6 +581,19 @@ def update_token(token_id):
 
         if 'enabled' in data:
             token.enabled = data['enabled']
+
+        if 'environment_id' in data:
+            environment_id = data.get('environment_id')
+            if environment_id in ('', None):
+                token.environment_id = None
+            else:
+                try:
+                    environment_id = int(environment_id)
+                except (TypeError, ValueError):
+                    return jsonify({'error': 'environment_id 必须是整数'}), 400
+                if not session_db.query(Environment).filter_by(id=environment_id).first():
+                    return jsonify({'error': '环境不存在'}), 400
+                token.environment_id = environment_id
 
         session_db.commit()
         return jsonify({'success': True})
@@ -640,6 +676,200 @@ def update_token_apps(token_id):
         return jsonify({'error': str(e)}), 400
     finally:
         session_db.close()
+
+# ===== 模拟环境（Environment）API =====
+
+def _serialize_env(env):
+    data = dict(env)
+    for key in ('created_at', 'updated_at'):
+        value = data.get(key)
+        if value is not None and hasattr(value, 'isoformat'):
+            data[key] = value.isoformat()
+    return data
+
+@app.route('/admin/api/environments', methods=['GET'])
+@login_required
+def api_list_environments():
+    """获取模拟环境列表（含调用数/应用数/最近记忆条数/上下文 Token 量）"""
+    try:
+        envs = environment_service.list_environments()
+        result = []
+        for env in envs:
+            stats = environment_service.environment_stats(env['id'])
+            item = _serialize_env(env)
+            item.update({
+                'token_count': stats.get('token_count', 0),
+                'app_count': stats.get('app_count', 0),
+                'memory_count': stats.get('memory_count', 0),
+                'recent_memory_count': stats.get('recent_memory_count', 0),
+                'prompt_tokens': stats.get('prompt_tokens', 0),
+                'context_tokens': stats.get('context_tokens', 0),
+                'prompt_over_limit': stats.get('prompt_over_limit', False),
+                'prompt_token_limit': ENV_PROMPT_TOKEN_LIMIT,
+            })
+            result.append(item)
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/admin/api/environments', methods=['POST'])
+@admin_required
+def api_create_environment():
+    """创建模拟环境"""
+    data = request.get_json() or {}
+    try:
+        env = environment_service.create_environment(
+            data.get('name', ''), data.get('prompt', ''), enabled=data.get('enabled', True)
+        )
+        return jsonify(_serialize_env(env)), 201
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/admin/api/environments/<int:env_id>', methods=['GET'])
+@login_required
+def api_get_environment(env_id):
+    env = environment_service.get_environment(env_id)
+    if not env:
+        return jsonify({'error': '环境不存在'}), 404
+    stats = environment_service.environment_stats(env_id)
+    item = _serialize_env(env)
+    item.update(stats)
+    return jsonify(item)
+
+@app.route('/admin/api/environments/<int:env_id>', methods=['PUT', 'PATCH'])
+@admin_required
+def api_update_environment(env_id):
+    """编辑环境：提示词大幅变更时前端会先确认是否同时清空记忆，通过 clear_memories 传入"""
+    data = request.get_json() or {}
+    try:
+        env = environment_service.update_environment(
+            env_id,
+            name=data.get('name'),
+            prompt=data.get('prompt'),
+            enabled=data.get('enabled'),
+            clear_memories=bool(data.get('clear_memories', False)),
+        )
+        result = _serialize_env(env)
+        stats = environment_service.environment_stats(env_id)
+        result.update({
+            'memory_count': stats.get('memory_count', 0),
+            'recent_memory_count': stats.get('recent_memory_count', 0),
+            'prompt_tokens': stats.get('prompt_tokens', 0),
+            'context_tokens': stats.get('context_tokens', 0),
+            'prompt_over_limit': stats.get('prompt_over_limit', False),
+        })
+        return jsonify(result)
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/admin/api/environments/<int:env_id>', methods=['DELETE'])
+@admin_required
+def api_delete_environment(env_id):
+    try:
+        ok = environment_service.delete_environment(env_id)
+        if not ok:
+            return jsonify({'error': '环境不存在'}), 404
+        return jsonify({'success': True})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/admin/api/environments/<int:env_id>/memories', methods=['GET'])
+@login_required
+def api_list_environment_memories(env_id):
+    if not environment_service.get_environment(env_id):
+        return jsonify({'error': '环境不存在'}), 404
+    try:
+        limit = int(request.args.get('limit', 50))
+        offset = int(request.args.get('offset', 0))
+    except ValueError:
+        limit, offset = 50, 0
+    memories = environment_service.list_memories(env_id, limit=limit, offset=offset)
+    return jsonify([{
+        **{k: v for k, v in m.items() if k != 'created_at'},
+        'created_at': m['created_at'].isoformat() if m.get('created_at') else None,
+    } for m in memories])
+
+@app.route('/admin/api/environments/<int:env_id>/memories', methods=['DELETE'])
+@admin_required
+def api_clear_environment_memories(env_id):
+    if not environment_service.get_environment(env_id):
+        return jsonify({'error': '环境不存在'}), 404
+    cleared = environment_service.clear_memories(env_id)
+    return jsonify({'success': True, 'cleared': cleared})
+
+@app.route('/admin/api/environments/<int:env_id>/memories/<int:memory_id>', methods=['DELETE'])
+@admin_required
+def api_delete_environment_memory(env_id, memory_id):
+    if not environment_service.get_environment(env_id):
+        return jsonify({'error': '环境不存在'}), 404
+    ok = environment_service.delete_memory(memory_id)
+    if not ok:
+        return jsonify({'error': '记忆不存在'}), 404
+    return jsonify({'success': True})
+
+@app.route('/admin/api/environments/examples', methods=['GET'])
+@login_required
+def api_environment_examples():
+    """环境提示词示例（供创建页下拉选择）"""
+    return jsonify([
+        {
+            'key': 'small_office',
+            'label': '中小企业办公',
+            'prompt': (
+                '本环境模拟一家约 80 人的中小企业办公网络。\n'
+                '- 网段：办公终端 10.10.20.0/24，服务器 10.10.30.0/24，访客 WiFi 10.10.40.0/24。\n'
+                '- 命名：终端统一用 PC-<部门缩写>-<两位编号>（如 PC-FIN-01），服务器用 SVR-<用途>（如 SVR-FILE、SVR-ERP）。\n'
+                '- 人员：管理员账号为 admin，普通员工账号形如 zhang.san / li.si。\n'
+                '- 资产：财务系统只在 10.10.30.0/24；核心数据库不允许被防火墙封禁，普通办公终端可封禁。\n'
+                '- 输出：接口编号沿用本公司前缀，工单号形如 T-2026-001；返回尽量简洁。'
+            ),
+        },
+        {
+            'key': 'enterprise_multi_region',
+            'label': '大型集团多区域',
+            'prompt': (
+                '本环境模拟一家多区域大型集团。\n'
+                '- 区域：华北 10.20.0.0/16（总部）、华东 10.30.0.0/16、华南 10.40.0.0/16，跨区互通需经核心防火墙。\n'
+                '- 命名：服务器 SVR-<区域>-<用途>（如 SVR-HB-AD），终端 PC-<区域>-<序号>。\n'
+                '- 资产：总部域控与核心财务系统为一级资产（策略上禁止封禁，封禁请求应被拒绝并说明原因），其余可封禁。\n'
+                '- 工单号形如 HQ-2026-0001，变更单 CHG-2026-0101；用户账号为 工号@集团域名。\n'
+                '- 输出：不同区域应用的资产命名与网段必须一致。'
+            ),
+        },
+        {
+            'key': 'manufacturing',
+            'label': '制造业',
+            'prompt': (
+                '本环境模拟一家制造企业的园区网络。\n'
+                '- 网段：办公 10.50.10.0/24，生产车间 10.50.20.0/24，服务器 10.50.30.0/24，视频监控 10.50.40.0/24。\n'
+                '- 命名：终端 PC-LINE-<编号>（产线）、PC-OFFICE-<编号>（办公），服务器 SVR-MES、SVR-PLM、SVR-FILE。\n'
+                '- 资产：MES 与 PLM 属核心生产资产，防火墙不应封禁；产线终端 7×24 运行，操作需说明影响。\n'
+                '- 工单号形如 MFG-2026-001，策略名形如 POL-MES-01。\n'
+                '- 输出：涉及停产风险的操作要给出风险提示。'
+            ),
+        },
+        {
+            'key': 'cloud',
+            'label': '云上',
+            'prompt': (
+                '本环境模拟一家云上业务公司。\n'
+                '- 网段：VPC 生产 172.16.10.0/24，测试 172.16.20.0/24，管理 172.16.30.0/24。\n'
+                '- 命名：云主机 i-<8 位十六进制>，负载均衡 lb-prod-01，数据库 rds-prod-01。\n'
+                '- 资产：生产数据库为最高等级，安全组/防火墙规则变更需要工单号；测试环境可自由变更。\n'
+                '- 工单号形如 OPS-2026-001，用户账号为邮箱前缀。\n'
+                '- 输出：云资源 ID 保持不变，不要每次随机生成。'
+            ),
+        },
+        {
+            'key': 'blank',
+            'label': '空白',
+            'prompt': '',
+        },
+    ])
 
 @app.route('/admin/api/logs', methods=['GET', 'DELETE'])
 @login_required

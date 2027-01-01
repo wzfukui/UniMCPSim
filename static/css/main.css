@@ -288,6 +288,11 @@ body {
     color: var(--accent-200);
 }
 
+.badge-warning {
+    background-color: #fff3cd;
+    color: #856404;
+}
+
 /* Alert Styles */
 .alert {
     padding: 1rem;

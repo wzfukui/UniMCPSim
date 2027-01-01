@@ -306,6 +306,13 @@
                     </div>
                 </div>
                 <div class="playground-section-body">
+                    <div class="d-flex gap-2 align-center" style="padding: .5rem .75rem; flex-wrap: wrap;">
+                        <span style="font-size: .85em; color: var(--text-200);">按环境验证（可选）：</span>
+                        <select id="envVerifySelect" class="form-control" style="max-width: 240px;" onchange="onEnvVerifySelected()">
+                            <option value="">选择模拟环境…</option>
+                        </select>
+                        <span id="envVerifyHint" style="font-size: .8em; color: var(--text-200);"></span>
+                    </div>
                     <div id="mcpConfigEditor" class="editor-container-large"></div>
                 </div>
             </div>
@@ -705,8 +712,56 @@
         }, 5000);
     }
 
+    // 按环境验证：选择环境后把绑定它的 Token 应用写入 MCP 配置（不做全局切换器，仅验证用）
+    function escapeHtmlPlayground(text) {
+        const div = document.createElement('div');
+        div.textContent = text === null || text === undefined ? '' : String(text);
+        return div.innerHTML;
+    }
+
+    async function loadEnvVerifyOptions() {
+        try {
+            const res = await fetch('/admin/api/environments');
+            const envs = await res.json();
+            const sel = document.getElementById('envVerifySelect');
+            if (!sel) return;
+            sel.innerHTML = '<option value="">选择模拟环境…</option>' + envs.map((e) =>
+                `<option value="${e.id}">${escapeHtmlPlayground(e.name)}（Token ${e.token_count}）</option>`).join('');
+        } catch (e) { console.error(e); }
+    }
+
+    async function onEnvVerifySelected() {
+        const envId = document.getElementById('envVerifySelect').value;
+        const hint = document.getElementById('envVerifyHint');
+        if (!envId) { hint.textContent = ''; return; }
+        const tokens = (await (await fetch('/admin/api/tokens')).json()).filter((t) => String(t.environment_id) === String(envId));
+        if (!tokens.length) {
+            hint.textContent = '该环境还没有绑定 Token，请先到 Token 管理页绑定';
+            return;
+        }
+        const servers = {};
+        for (const t of tokens) {
+            const apps = await (await fetch('/admin/api/tokens/' + t.id + '/apps')).json();
+            for (const app of apps) {
+                const key = (t.name + '-' + app.name).replace(/[^a-zA-Z0-9_-]/g, '-');
+                servers[key] = {
+                    name: app.display_name + '（' + t.name + '）',
+                    type: 'streamableHttp',
+                    description: '环境验证：' + (t.environment_name || ''),
+                    isActive: true,
+                    baseUrl: `http://127.0.0.1:{{ mcp_port }}/${app.category}/${app.name}?token=${t.token}`
+                };
+            }
+        }
+        if (mcpConfigEditor) {
+            mcpConfigEditor.setValue(JSON.stringify({mcpServers: servers}, null, 2));
+        }
+        hint.textContent = `已填入 ${tokens.length} 个 Token 的 ${Object.keys(servers).length} 个应用连接`;
+    }
+
     // 输入框事件处理
     document.addEventListener('DOMContentLoaded', function() {
+        loadEnvVerifyOptions();
         const chatInput = document.getElementById('chatInput');
 
         chatInput.addEventListener('keydown', function(e) {

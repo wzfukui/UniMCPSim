@@ -20,6 +20,7 @@ from fastmcp import FastMCP
 from pydantic import BaseModel
 from models import db_manager, ApplicationTemplate, Action, ActionParameter, Application
 from ai_generator import ai_generator
+from environment_service import environment_service
 from version import get_version
 from logger_utils import mcp_logger
 
@@ -109,8 +110,32 @@ class SimulatorEngine:
             'ai_notes': app.ai_notes or ''
         }
 
+        # 模拟环境（可选）：只有 Token 绑定了环境时才生效；未绑定 Token 行为与之前完全一致
+        env_context = None
+        if token_info.get('environment_id'):
+            try:
+                env_context = environment_service.build_environment_context(
+                    token_info,
+                    app,
+                    action,
+                    params,
+                    model_name=getattr(ai_generator, 'model', None),
+                )
+            except Exception as exc:  # 环境上下文失败不阻断调用
+                mcp_logger.error(f"environment context assembly failed: {exc}")
+                env_context = None
+
         # 生成响应（传递应用完整信息和动作定义）
-        response = ai_generator.generate_response(app_info, action, params, action_def)
+        response = ai_generator.generate_response(
+            app_info, action, params, action_def, environment_context=env_context
+        )
+
+        # 环境共享记忆写回：只记录成功/业务拒绝的调用，写回失败不影响本次调用结果
+        if env_context is not None and getattr(ai_generator, 'enabled', False):
+            try:
+                environment_service.record_memory(token_info, app, action, params, response)
+            except Exception as exc:
+                mcp_logger.error(f"environment memory write failed: {exc}")
 
         # 记录日志
         self.db.log_action(

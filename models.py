@@ -38,9 +38,12 @@ class Token(Base):
     enabled = Column(Boolean, default=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     last_used = Column(DateTime, nullable=True)
+    # 可选：绑定的模拟环境（为空表示未绑定，保持原有行为）
+    environment_id = Column(Integer, ForeignKey('environments.id'), nullable=True)
 
     user = relationship("User", back_populates="tokens")
     app_permissions = relationship("AppPermission", back_populates="token", cascade="all, delete-orphan")
+    environment = relationship("Environment", back_populates="tokens")
 
 
 class Application(Base):
@@ -88,6 +91,37 @@ class AuditLog(Base):
     timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     application = relationship("Application", back_populates="logs")
+
+
+class Environment(Base):
+    """模拟环境：一组共享同一背景提示词与共享记忆的 MCP 应用群体"""
+    __tablename__ = 'environments'
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String(100), unique=True, nullable=False)
+    prompt = Column(Text, nullable=False)
+    enabled = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    tokens = relationship("Token", back_populates="environment")
+    memories = relationship("EnvironmentMemory", back_populates="environment", cascade="all, delete-orphan")
+
+
+class EnvironmentMemory(Base):
+    """环境共享记忆：环境内一次工具调用的压缩输入与输出"""
+    __tablename__ = 'environment_memories'
+
+    id = Column(Integer, primary_key=True)
+    environment_id = Column(Integer, ForeignKey('environments.id'), nullable=False, index=True)
+    application_id = Column(Integer, ForeignKey('applications.id'), nullable=True)
+    action = Column(String(100), nullable=False)
+    input = Column(Text, nullable=True)
+    output = Column(Text, nullable=True)
+    status = Column(String(20), nullable=False, default='success')  # success / rejected
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    environment = relationship("Environment", back_populates="memories")
 
 
 class PromptTemplate(Base):
@@ -165,6 +199,20 @@ class DatabaseManager:
 
         # 数据库迁移：为旧表添加新字段
         self._migrate_llm_config_table()
+        self._migrate_environment_columns()
+
+    def _migrate_environment_columns(self):
+        """迁移 tokens 表，添加可选的 environment_id 字段（旧库兼容）"""
+        from sqlalchemy import text, inspect
+
+        inspector = inspect(self.engine)
+        if 'tokens' not in inspector.get_table_names():
+            return
+        columns = [col['name'] for col in inspector.get_columns('tokens')]
+        if 'environment_id' not in columns:
+            with self.engine.connect() as conn:
+                conn.execute(text("ALTER TABLE tokens ADD COLUMN environment_id INTEGER"))
+                conn.commit()
 
     def _migrate_llm_config_table(self):
         """迁移 llm_config 表，添加新字段"""
@@ -229,7 +277,8 @@ class DatabaseManager:
                     'id': token.id,
                     'token': token.token,
                     'name': token.name,
-                    'user_id': token.user_id
+                    'user_id': token.user_id,
+                    'environment_id': token.environment_id
                 }
             return None
         finally:
