@@ -226,6 +226,8 @@ class EnvironmentService:
     def _env_to_dict(env: Environment) -> Dict[str, Any]:
         return {
             "id": env.id,
+            "uid": env.uid,
+            "version": int(env.version or 1),
             "name": env.name,
             "prompt": env.prompt,
             "enabled": bool(env.enabled),
@@ -296,11 +298,14 @@ class EnvironmentService:
                 if exists:
                     raise ValueError("环境名称已存在")
                 env.name = new_name
+            background_changed = False
             if prompt is not None:
                 new_prompt = prompt.strip()
                 if not new_prompt:
                     raise ValueError("环境提示词不能为空")
-                env.prompt = new_prompt
+                if new_prompt != env.prompt:
+                    env.prompt = new_prompt
+                    background_changed = True
             if enabled is not None:
                 env.enabled = bool(enabled)
             env.updated_at = datetime.now(timezone.utc)
@@ -309,6 +314,9 @@ class EnvironmentService:
                 cleared = session.query(EnvironmentMemory).filter_by(environment_id=env_id).delete(
                     synchronize_session=False
                 )
+            # 背景变更或清空记忆后递增版本：在途调用持有的旧版本写回会被丢弃
+            if background_changed or cleared:
+                env.version = int(env.version or 1) + 1
             session.commit()
             result = self._env_to_dict(env)
             result["memory_cleared"] = cleared
@@ -405,24 +413,50 @@ class EnvironmentService:
         action: str,
         params: Any,
         response: Any,
+        env_identity: Optional[Dict[str, Any]] = None,
     ) -> Optional[int]:
-        """把一次调用写入环境共享记忆；不满足沉淀条件时返回 None。"""
+        """把一次调用写入环境共享记忆。
+
+        B3：写回事务内核对——环境版本（组装上下文时记录）、当前 Token 绑定、
+        当前有效应用授权；任一变化则丢弃本次写回（返回 None），不影响主调用。
+        """
         env_id = (token_info or {}).get("environment_id")
-        if not env_id:
+        token_id = (token_info or {}).get("id")
+        if not env_id or not token_id:
             return None
         status = self.classify_response(response)
         if status is None:
-            return None
-        env = self.get_environment(env_id)
-        if not env or not env.get("enabled"):
             return None
         input_text = truncate_to_tokens(compress_json(params), MEMORY_STORE_CHARS)
         output_text = truncate_to_tokens(compress_json(response), MEMORY_STORE_CHARS)
         app_id = getattr(app, "id", None)
         if isinstance(app, dict):
             app_id = app.get("id")
+        if app_id is None:
+            return None
+
         session = self.db.get_session()
         try:
+            env = session.query(Environment).filter_by(id=env_id).first()
+            if not env or not env.enabled:
+                return None
+            # 组装上下文时若记录了环境身份，核对 uid 与版本（清空/改提示词/删除重建都会变）
+            if env_identity is not None:
+                if env_identity.get("environment_id") not in (None, env_id):
+                    return None
+                if env.uid != env_identity.get("environment_uid"):
+                    return None
+                if int(env.version or 1) != int(env_identity.get("environment_version") or 1):
+                    return None
+            # 当前 Token 仍存在、启用且仍绑定这个环境
+            token = session.query(Token).filter_by(id=token_id).first()
+            if not token or not token.enabled or token.environment_id != env_id:
+                return None
+            # 当前有效应用授权：应用必须仍存在且启用、且该 Token 仍被授权调用它
+            allowed = self.get_valid_token_app_ids(token.id, session=session)
+            if app_id not in allowed:
+                return None
+
             memory = EnvironmentMemory(
                 environment_id=env_id,
                 application_id=app_id,
@@ -456,6 +490,9 @@ class EnvironmentService:
                     ).delete(synchronize_session=False)
             session.commit()
             return memory_id
+        except Exception:
+            session.rollback()
+            raise
         finally:
             session.close()
 
@@ -489,12 +526,13 @@ class EnvironmentService:
         finally:
             session.close()
 
-    def delete_memory(self, memory_id: int) -> bool:
+    def delete_memory(self, env_id: int, memory_id: int) -> bool:
+        """删除指定环境下的某条记忆；环境 ID 与记忆 ID 同时匹配才删除。"""
         session = self.db.get_session()
         try:
             deleted = (
                 session.query(EnvironmentMemory)
-                .filter_by(id=memory_id)
+                .filter_by(id=memory_id, environment_id=env_id)
                 .delete(synchronize_session=False)
             )
             session.commit()
@@ -510,6 +548,10 @@ class EnvironmentService:
                 .filter_by(environment_id=env_id)
                 .delete(synchronize_session=False)
             )
+            env = session.query(Environment).filter_by(id=env_id).first()
+            if env is not None:
+                # 清空即重置背景：版本递增，在途调用按旧版本写回会被丢弃
+                env.version = int(env.version or 1) + 1
             session.commit()
             return int(deleted)
         finally:
@@ -525,12 +567,18 @@ class EnvironmentService:
         apps = session.query(Application).filter(Application.id.in_(ids)).all()
         return {a.id: (a.display_name or a.name) for a in apps}
 
-    def get_token_app_ids(self, token_id: int, session=None) -> List[int]:
+    def get_valid_token_app_ids(self, token_id, session=None) -> List[int]:
+        """Token 当前有效授权的应用 ID：与 MCP 调用同口径，应用必须存在且启用。"""
         own = session is None
         session = session or self.db.get_session()
         try:
-            rows = session.query(AppPermission).filter_by(token_id=token_id).all()
-            return [r.application_id for r in rows]
+            rows = (
+                session.query(AppPermission.application_id)
+                .join(Application, AppPermission.application_id == Application.id)
+                .filter(AppPermission.token_id == token_id, Application.enabled == True)  # noqa: E712
+                .all()
+            )
+            return [row[0] for row in rows]
         finally:
             if own:
                 session.close()
@@ -649,7 +697,7 @@ class EnvironmentService:
         if not env or not env.get("enabled"):
             return None
         keywords = extract_keywords(params)
-        allowed_apps = self.get_token_app_ids(token_info.get("id"))
+        allowed_apps = self.get_valid_token_app_ids(token_info.get("id"))
         budget = self.history_budget(self.context_window_for_model(model_name))
         memories = self.select_memories(env_id, allowed_apps, keywords, budget_tokens=budget)
 
@@ -684,6 +732,8 @@ class EnvironmentService:
         memory_tokens = sum(estimate_tokens(m["line"]) for m in memories)
         return {
             "environment_id": env_id,
+            "environment_uid": env["uid"],
+            "environment_version": env["version"],
             "environment_name": env["name"],
             "prefix": prefix,
             "memory_count": len(memories),

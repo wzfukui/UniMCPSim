@@ -226,7 +226,8 @@ def test_classify_response_rules():
 def test_record_memory_policy_and_status(world):
     db, svc, info = world
     env = svc.create_environment("办公网", "背景说明：" + "网段 10.10.20.0/24。" * 3)
-    token_info = {"id": 1, "environment_id": env["id"]}
+    token_id = _bind_token(db, info["user_id"], env["id"], [info["apps"]["fw"]], "写回策略Token")
+    token_info = {"id": token_id, "environment_id": env["id"]}
 
     class App:
         id = info["apps"]["fw"]
@@ -251,20 +252,21 @@ def test_record_memory_policy_and_status(world):
     assert "x" not in stored["input"].replace("***", "")  # 已脱敏
 
     # 未绑定环境的 token 不写记忆
-    assert svc.record_memory({"id": 2, "environment_id": None}, App(), "block_ip", {"ip": "1.1.1.1"},
-                             {"success": True}) is None
+    assert svc.record_memory({"id": info["token_unbound"], "environment_id": None}, App(), "block_ip",
+                             {"ip": "1.1.1.1"}, {"success": True}) is None
 
 
 def test_memory_upper_bound_prunes_oldest(world, monkeypatch):
     db, svc, info = world
     env = svc.create_environment("容量环境", "背景：" + "测试容量上限。" * 5)
     monkeypatch.setattr(env_mod, "MAX_MEMORIES_PER_ENV", 5)
+    token_id = _bind_token(db, info["user_id"], env["id"], [info["apps"]["cmdb"]], "容量Token")
 
     class App:
         id = info["apps"]["cmdb"]
 
     ids = [
-        svc.record_memory({"id": 1, "environment_id": env["id"]}, App(), "check_ip", {"ip": f"10.0.0.{i}"},
+        svc.record_memory({"id": token_id, "environment_id": env["id"]}, App(), "check_ip", {"ip": f"10.0.0.{i}"},
                           {"success": True, "i": i})
         for i in range(8)
     ]
@@ -382,7 +384,7 @@ def test_delete_single_memory_and_clear(world):
     env = svc.create_environment("清理环境", "清理测试背景：" + "说明。" * 10)
     m1 = _seed_memory(db, env["id"], info["apps"]["cmdb"], "check_ip", '{"ip":"1.1.1.1"}', '{"a":1}')
     m2 = _seed_memory(db, env["id"], info["apps"]["cmdb"], "check_ip", '{"ip":"2.2.2.2"}', '{"a":2}')
-    assert svc.delete_memory(m1) is True
+    assert svc.delete_memory(env["id"], m1) is True
     assert [m["id"] for m in svc.list_memories(env["id"])] == [m2]
     assert svc.clear_memories(env["id"]) == 1
     assert svc.list_memories(env["id"]) == []
@@ -705,3 +707,262 @@ def test_old_token_table_migrates_environment_column(tmp_path):
     assert info is not None
     assert info["environment_id"] is None
     db.engine.dispose()
+
+
+# --------------------------------------------------------------------------
+# 评审阻塞项回归（B1~B4）
+# --------------------------------------------------------------------------
+
+def test_b1_delete_memory_is_scoped_to_environment(world):
+    """B1：单条记忆删除必须同时匹配环境 ID 与记忆 ID"""
+    db, svc, info = world
+    env_a = svc.create_environment("环境甲", "背景甲：" + "说明。" * 10)
+    env_b = svc.create_environment("环境乙", "背景乙：" + "说明。" * 10)
+    mem_b = _seed_memory(db, env_b["id"], info["apps"]["fw"], "block_ip", '{"ip":"10.1.1.1"}', '{"ok":true}')
+    # 用环境 A 的身份删环境 B 的记忆：不允许
+    assert svc.delete_memory(env_a["id"], mem_b) is False
+    assert len(svc.list_memories(env_b["id"])) == 1
+    # 正确环境 + 记忆 ID 才能删除
+    assert svc.delete_memory(env_b["id"], mem_b) is True
+    assert svc.list_memories(env_b["id"]) == []
+
+
+def test_b1_admin_delete_memory_scoped_returns_404_for_other_env(admin_client):
+    client, svc, db, info = admin_client
+    e1 = client.post("/admin/api/environments", json={"name": "B1环境A", "prompt": "背景A：" + "说明。" * 10}).get_json()
+    e2 = client.post("/admin/api/environments", json={"name": "B1环境B", "prompt": "背景B：" + "说明。" * 10}).get_json()
+    mid = _seed_memory(db, e2["id"], info["apps"]["fw"], "block_ip", '{"ip":"10.1.1.2"}', '{"ok":true}')
+    wrong = client.delete(f"/admin/api/environments/{e1['id']}/memories/{mid}")
+    assert wrong.status_code == 404
+    assert len(svc.list_memories(e2["id"])) == 1
+    right = client.delete(f"/admin/api/environments/{e2['id']}/memories/{mid}")
+    assert right.status_code == 200
+    assert svc.list_memories(e2["id"]) == []
+
+
+def test_b2_disabled_application_history_and_write_are_excluded(world):
+    """B2：应用禁用后，其历史记忆不再进入上下文，也不接受新写回"""
+    db, svc, info = world
+    env = svc.create_environment("禁用应用环境", "统一背景：" + "说明。" * 10)
+    _seed_memory(db, env["id"], info["apps"]["cmdb"], "check_ip", '{"ip":"10.2.2.2"}', '{"owner":"finance"}')
+    _seed_memory(db, env["id"], info["apps"]["fw"], "block_ip", '{"ip":"10.2.2.2"}', '{"rule":"fw-blocked"}')
+    token_id = _bind_token(db, info["user_id"], env["id"], [info["apps"]["cmdb"], info["apps"]["fw"]], "双授权")
+
+    session = db.get_session()
+    session.query(Application).filter_by(id=info["apps"]["fw"]).update({Application.enabled: False})
+    session.commit()
+    session.close()
+
+    ctx = svc.build_environment_context({"id": token_id, "environment_id": env["id"]}, None, "check_ip", {"ip": "10.2.2.2"})
+    assert "finance" in ctx["prefix"]
+    assert "fw-blocked" not in ctx["prefix"]
+
+    class App:
+        id = info["apps"]["fw"]
+
+    # 禁用应用的调用（若在途）不能写入记忆
+    assert svc.record_memory({"id": token_id, "environment_id": env["id"]}, App(), "block_ip",
+                             {"ip": "10.2.2.3"}, {"success": True}) is None
+
+
+def test_b2_deleted_application_memories_cleaned_and_id_reuse_safe(admin_client):
+    """B2：删除应用同事务清理关联记忆；ID 复用后旧记忆不会归入新应用；在途调用不能重建关联"""
+    client, svc, db, info = admin_client
+    env = client.post("/admin/api/environments", json={"name": "删应用环境", "prompt": "统一背景：" + "说明。" * 10}).get_json()
+    fw_id = info["apps"]["fw"]
+    token_id = _bind_token(db, info["user_id"], env["id"], [info["apps"]["cmdb"], fw_id], "删应用Token")
+    _seed_memory(db, env["id"], fw_id, "block_ip", '{"ip":"10.3.3.3"}', '{"rule":"old-app-blocked"}')
+    assert len(svc.list_memories(env["id"])) == 1
+
+    resp = client.delete(f"/admin/api/apps/{fw_id}")
+    assert resp.status_code == 200
+    assert resp.get_json().get("environment_memories_cleared", 0) >= 1
+    assert svc.list_memories(env["id"]) == []
+
+    # 新建应用：SQLite 可能复用被删的最大整数主键
+    session = db.get_session()
+    new_app = Application(name="usg_reborn", category="Firewall", display_name="新防火墙", enabled=True, template={"actions": []})
+    session.add(new_app)
+    session.flush()
+    new_id = new_app.id
+    session.commit()
+    session.close()
+    assert new_id == fw_id  # 复用了同一个整数 ID
+
+    ctx = svc.build_environment_context({"id": token_id, "environment_id": env["id"]}, None, "check_ip", {"ip": "10.3.3.3"})
+    assert "old-app-blocked" not in ctx["prefix"]
+
+    class InFlightApp:
+        id = fw_id
+
+    # 在途调用不能给已删/未授权的应用重建记忆（即使旧 ID 已被新应用复用）
+    assert svc.record_memory({"id": token_id, "environment_id": env["id"]}, InFlightApp(), "block_ip",
+                             {"ip": "10.3.3.4"}, {"success": True}) is None
+    assert svc.list_memories(env["id"]) == []
+
+
+def test_b2_permission_removed_history_filtered(world):
+    """B2：授权关系取消后，历史不再进入该 Token 的上下文，也不能再写回"""
+    db, svc, info = world
+    env = svc.create_environment("撤权环境", "统一背景：" + "说明。" * 10)
+    token_id = _bind_token(db, info["user_id"], env["id"], [info["apps"]["cmdb"], info["apps"]["fw"]], "撤权Token")
+    _seed_memory(db, env["id"], info["apps"]["fw"], "block_ip", '{"ip":"10.5.5.5"}', '{"rule":"fw-rule-only"}')
+
+    session = db.get_session()
+    session.query(AppPermission).filter_by(token_id=token_id, application_id=info["apps"]["fw"]).delete()
+    session.commit()
+    session.close()
+
+    ctx = svc.build_environment_context({"id": token_id, "environment_id": env["id"]}, None, "check_ip", {"ip": "10.5.5.5"})
+    assert "fw-rule-only" not in ctx["prefix"]
+
+    class App:
+        id = info["apps"]["fw"]
+
+    assert svc.record_memory({"id": token_id, "environment_id": env["id"]}, App(), "block_ip",
+                             {"ip": "10.5.5.6"}, {"success": True}) is None
+
+
+def test_b3_inflight_write_discarded_after_clear_prompt_change_and_recreate(world):
+    """B3：清空记忆 / 修改提示词 / 删除重建后，旧上下文持有的版本写回被丢弃"""
+    db, svc, info = world
+    env = svc.create_environment("在途环境", "背景：" + "说明。" * 10)
+    token_id = _bind_token(db, info["user_id"], env["id"], [info["apps"]["fw"]], "在途Token")
+    ti = {"id": token_id, "environment_id": env["id"]}
+
+    class App:
+        id = info["apps"]["fw"]
+
+    # 正常路径：版本未变时写回成功
+    ctx0 = svc.build_environment_context(ti, None, "block_ip", {"ip": "10.4.4.4"})
+    assert ctx0["environment_uid"] == env["uid"] and ctx0["environment_version"] == 1
+    assert svc.record_memory(ti, App(), "block_ip", {"ip": "10.4.4.4"}, {"success": True}, env_identity=ctx0) is not None
+
+    # 1) 清空记忆：版本递增，旧上下文写回丢弃
+    svc.clear_memories(env["id"])
+    assert svc.get_environment(env["id"])["version"] == 2
+    assert svc.record_memory(ti, App(), "block_ip", {"ip": "10.4.4.5"}, {"success": True}, env_identity=ctx0) is None
+    assert svc.list_memories(env["id"]) == []
+
+    # 2) 修改提示词（未勾选清空）：版本递增，旧上下文写回丢弃
+    ctx1 = svc.build_environment_context(ti, None, "block_ip", {"ip": "10.4.4.6"})
+    svc.update_environment(env["id"], prompt="新背景：" + "新说明。" * 10)
+    assert svc.record_memory(ti, App(), "block_ip", {"ip": "10.4.4.6"}, {"success": True}, env_identity=ctx1) is None
+    assert svc.list_memories(env["id"]) == []
+
+    # 3) 删除后重建同名环境（ID 复用）：uid 变化，旧上下文写回丢弃
+    ctx2 = svc.build_environment_context(ti, None, "block_ip", {"ip": "10.4.4.7"})
+    old_id = env["id"]
+    old_uid = env["uid"]
+    assert svc.delete_environment(env["id"]) is True
+    recreated = svc.create_environment("在途环境", "重建背景：" + "说明。" * 10)
+    # 删除后 Token 绑定被解除；重新绑定到新环境（即使整数 ID 相同）
+    session = db.get_session()
+    session.query(Token).filter_by(id=token_id).update({Token.environment_id: recreated["id"]})
+    session.commit()
+    session.close()
+    assert recreated["uid"] != old_uid
+    ti2 = {"id": token_id, "environment_id": recreated["id"]}
+    assert svc.record_memory(ti2, App(), "block_ip", {"ip": "10.4.4.7"}, {"success": True}, env_identity=ctx2) is None
+    assert svc.list_memories(recreated["id"]) == []
+    # 新上下文（新 uid/version）写回成功
+    ctx3 = svc.build_environment_context(ti2, None, "block_ip", {"ip": "10.4.4.8"})
+    assert svc.record_memory(ti2, App(), "block_ip", {"ip": "10.4.4.8"}, {"success": True}, env_identity=ctx3) is not None
+    assert len(svc.list_memories(recreated["id"])) == 1
+    assert recreated["id"] == old_id or recreated["id"] != old_id  # 无论是否复用 ID，都按 uid 校验
+
+
+def test_b3_inflight_write_discarded_on_token_rebind(world):
+    """B3：组装上下文与写回之间 Token 改绑到别的环境，写回丢弃"""
+    db, svc, info = world
+    env_a = svc.create_environment("改绑甲", "背景甲：" + "说明。" * 10)
+    env_b = svc.create_environment("改绑乙", "背景乙：" + "说明。" * 10)
+    token_id = _bind_token(db, info["user_id"], env_a["id"], [info["apps"]["fw"]], "改绑Token")
+    ti = {"id": token_id, "environment_id": env_a["id"]}
+    ctx = svc.build_environment_context(ti, None, "block_ip", {"ip": "10.6.6.6"})
+
+    session = db.get_session()
+    session.query(Token).filter_by(id=token_id).update({Token.environment_id: env_b["id"]})
+    session.commit()
+    session.close()
+
+    class App:
+        id = info["apps"]["fw"]
+
+    assert svc.record_memory(ti, App(), "block_ip", {"ip": "10.6.6.6"}, {"success": True}, env_identity=ctx) is None
+    assert svc.list_memories(env_a["id"]) == []
+    assert svc.list_memories(env_b["id"]) == []
+
+
+def test_b3_mcp_process_request_passes_env_identity(world, monkeypatch):
+    """B3：process_request 组装上下文后把 uid/version 传给写回"""
+    import mcp_server
+
+    db, svc, info = world
+    env = svc.create_environment("身份传递环境", "背景：" + "说明。" * 10)
+    token_id = _bind_token(db, info["user_id"], env["id"], [info["apps"]["fw"]], "身份令牌")
+    session = db.get_session()
+    token_str = session.query(Token).filter_by(id=token_id).first().token
+    session.close()
+    recorded = {}
+
+    class Stub:
+        enabled = True
+        model = "stub"
+
+        def generate_response(self, app_info, action, parameters, action_def=None, environment_context=None):
+            recorded["ctx"] = environment_context
+            return {"success": True, "ip": parameters.get("ip")}
+
+    monkeypatch.setattr(mcp_server, "ai_generator", Stub())
+    monkeypatch.setattr(mcp_server, "environment_service", svc)
+    eng = mcp_server.SimulatorEngine()
+    eng.db = db
+    eng.process_request("Firewall", "usg", "block_ip", {"ip": "10.7.7.7"}, token_str)
+    assert recorded["ctx"]["environment_uid"] == env["uid"]
+    memories = svc.list_memories(env["id"])
+    assert len(memories) == 1
+    assert memories[0]["application_id"] == info["apps"]["fw"]
+
+
+def test_b4_token_permissions_and_environment_binding_are_atomic(admin_client):
+    """B4：绑定 + 授权同一次请求同一事务；非法环境不改任何数据；缺省环境字段保留原绑定"""
+    client, svc, db, info = admin_client
+    env = client.post("/admin/api/environments", json={"name": "B4环境", "prompt": "背景：" + "说明。" * 10}).get_json()
+    env2 = client.post("/admin/api/environments", json={"name": "B4环境2", "prompt": "背景：" + "说明。" * 10}).get_json()
+    tok = client.post("/admin/api/tokens", json={"name": "B4Token", "app_ids": [info["apps"]["cmdb"]]}).get_json()["id"]
+
+    def token_state():
+        t = next(x for x in client.get("/admin/api/tokens").get_json() if x["id"] == tok)
+        apps = client.get(f"/admin/api/tokens/{tok}/apps").get_json()
+        return t["environment_id"], sorted(a["id"] for a in apps)
+
+    # 一次 PUT 同时更新授权与环境绑定
+    r = client.put(f"/admin/api/tokens/{tok}/apps", json={"app_ids": [info["apps"]["fw"]], "environment_id": env["id"]})
+    assert r.status_code == 200
+    assert token_state() == (env["id"], [info["apps"]["fw"]])
+
+    # 非法 environment_id：400，且应用授权与环境绑定都保持不变（不会只改一半）
+    r = client.put(f"/admin/api/tokens/{tok}/apps", json={"app_ids": [info["apps"]["cmdb"]], "environment_id": 999999})
+    assert r.status_code == 400
+    assert token_state() == (env["id"], [info["apps"]["fw"]])
+
+    # 非法 app_ids：400，且环境绑定保持不变
+    r = client.put(f"/admin/api/tokens/{tok}/apps", json={"app_ids": [999999], "environment_id": env2["id"]})
+    assert r.status_code == 400
+    assert token_state() == (env["id"], [info["apps"]["fw"]])
+
+    # 旧客户端不提交 environment_id：保留原绑定，只改授权
+    r = client.put(f"/admin/api/tokens/{tok}/apps", json={"app_ids": [info["apps"]["fw"], info["apps"]["cmdb"]]})
+    assert r.status_code == 200
+    assert token_state() == (env["id"], sorted([info["apps"]["fw"], info["apps"]["cmdb"]]))
+
+    # 显式 null：解绑
+    r = client.put(f"/admin/api/tokens/{tok}/apps", json={"app_ids": [info["apps"]["fw"]], "environment_id": None})
+    assert r.status_code == 200
+    assert token_state()[0] is None
+
+    # 切到另一个环境
+    r = client.put(f"/admin/api/tokens/{tok}/apps", json={"app_ids": [info["apps"]["fw"]], "environment_id": env2["id"]})
+    assert r.status_code == 200
+    assert token_state()[0] == env2["id"]

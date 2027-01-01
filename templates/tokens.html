@@ -128,12 +128,20 @@
     <script>
         let allApps = [];
         let environmentsList = [];
+        let envListFailed = false;
 
         async function loadEnvironmentsList() {
             try {
                 const res = await fetch('/admin/api/environments');
+                if (!res.ok) throw new Error('HTTP ' + res.status);
                 environmentsList = await res.json();
-            } catch (e) { environmentsList = []; }
+                envListFailed = false;
+                return true;
+            } catch (e) {
+                environmentsList = [];
+                envListFailed = true;
+                return false;
+            }
         }
 
         function fillEnvSelect(selectId, selectedId) {
@@ -210,8 +218,16 @@
 
         async function showCreateModal() {
             loadApps();
-            await loadEnvironmentsList();
-            fillEnvSelect('createEnvSelect', '');
+            const ok = await loadEnvironmentsList();
+            const sel = document.getElementById('createEnvSelect');
+            if (ok) {
+                fillEnvSelect('createEnvSelect', '');
+                sel.disabled = false;
+            } else {
+                // 环境列表加载失败：禁用绑定选择，本次不提交 environment_id（新 Token 保持不绑定）
+                sel.innerHTML = '<option value="">环境列表加载失败（本次不设置绑定）</option>';
+                sel.disabled = true;
+            }
             document.getElementById('createModal').classList.add('show');
         }
 
@@ -230,14 +246,15 @@
                 .map(cb => parseInt(cb.value));
 
             try {
+                const payload = {name: formData.get('name'), app_ids: selectedApps};
+                const envSel = document.getElementById('createEnvSelect');
+                if (envSel && !envSel.disabled) {
+                    payload.environment_id = envSel.value ? parseInt(envSel.value) : null;
+                }
                 const response = await fetch('/admin/api/tokens', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({
-                        name: formData.get('name'),
-                        app_ids: selectedApps,
-                        environment_id: formData.get('environment_id') || null
-                    })
+                    body: JSON.stringify(payload)
                 });
 
                 const data = await response.json();
@@ -355,9 +372,18 @@
                     </label>
                 `).join('');
 
-                // 环境下拉
-                await loadEnvironmentsList();
-                fillEnvSelect('editEnvSelect', token.environment_id || '');
+                // 环境下拉：列表加载失败时禁止修改绑定（不要用空列表覆盖已有绑定）
+                const envOk = await loadEnvironmentsList();
+                const envSel = document.getElementById('editEnvSelect');
+                if (envOk) {
+                    fillEnvSelect('editEnvSelect', token.environment_id || '');
+                    envSel.disabled = false;
+                } else {
+                    envSel.innerHTML = '<option value="">' +
+                        (token.environment_name ? escapeHtml(token.environment_name) + '（保持不变）' : '未绑定（保持不变）') +
+                        ' · 环境列表加载失败</option>';
+                    envSel.disabled = true;
+                }
 
                 // 显示模态框
                 document.getElementById('permissionModal').classList.add('show');
@@ -389,23 +415,16 @@
 
             try {
                 const envSelect = document.getElementById('editEnvSelect');
-                const envValue = envSelect && envSelect.value ? parseInt(envSelect.value) : null;
-                const envResp = await fetch(`/admin/api/tokens/${tokenId}`, {
-                    method: 'PATCH',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({environment_id: envValue})
-                });
-                if (!envResp.ok) {
-                    const envErr = await envResp.json();
-                    alert('环境绑定失败: ' + (envErr.error || '未知错误'));
-                    return;
+                const payload = {app_ids: selectedApps};
+                // 只有环境下拉可用时才提交 environment_id；不可用时省略该字段，后端保留原绑定
+                if (envSelect && !envSelect.disabled) {
+                    payload.environment_id = envSelect.value ? parseInt(envSelect.value) : null;
                 }
+                // 授权与环境绑定在同一次请求、同一事务提交
                 const response = await fetch(`/admin/api/tokens/${tokenId}/apps`, {
                     method: 'PUT',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({
-                        app_ids: selectedApps
-                    })
+                    body: JSON.stringify(payload)
                 });
 
                 if (response.ok) {

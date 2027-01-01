@@ -133,7 +133,9 @@ class SimulatorEngine:
         # 环境共享记忆写回：只记录成功/业务拒绝的调用，写回失败不影响本次调用结果
         if env_context is not None and getattr(ai_generator, 'enabled', False):
             try:
-                environment_service.record_memory(token_info, app, action, params, response)
+                environment_service.record_memory(
+                    token_info, app, action, params, response, env_identity=env_context
+                )
             except Exception as exc:
                 mcp_logger.error(f"environment memory write failed: {exc}")
 

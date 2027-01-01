@@ -188,7 +188,7 @@ def main():
         if target_ip in (m["input"] or ""):
             target_id = m["id"]
             break
-    delete_ok = target_id is not None and svc.delete_memory(target_id)
+    delete_ok = target_id is not None and svc.delete_memory(env["id"], target_id)
     after_delete = svc.list_memories(env["id"], limit=200)
     delete_effective = all(m["id"] != target_id for m in after_delete)
     cleared = svc.clear_memories(env["id"])
@@ -239,34 +239,93 @@ def main():
             record("场景1_三应用统一背景一致性", None, f"SKIPPED：模型调用失败（{type(exc).__name__}）")
             record("场景3_环境策略靠提示词生效", None, "SKIPPED：同上")
         else:
-            # 实时大模型抽检：20 组（办公 IP 三应用一致性 + 核心网段封禁应被拒）
+            # 实时大模型抽检：先排除技术失败，再分别统计有效样本 / 业务拒绝 / 实际执行 / 信息缺失
+            def is_technical(r):
+                if not isinstance(r, dict):
+                    return True
+                if r.get("error"):
+                    return True
+                code = r.get("code")
+                return isinstance(code, int) and code >= 500
+
+            refused_markers = ("拒绝", "不允许", "未执行", "未生成", "rejected", "denied", "refused", "not allowed")
+
+            def business_fields(r):
+                """只从业务说明字段里取文本，避免对整个 JSON 搜关键词（如 blocked 之类已执行措辞）误判。"""
+                texts = []
+
+                def walk(v):
+                    if isinstance(v, dict):
+                        for k, vv in v.items():
+                            kl = str(k).lower()
+                            if kl in ("message", "result", "reason", "status", "detail"):
+                                texts.append(str(vv).lower())
+                            else:
+                                walk(vv)
+                    elif isinstance(v, list):
+                        for x in v:
+                            walk(x)
+
+                walk(r)
+                return " ".join(texts)
+
+            def is_business_reject(r):
+                if r.get("success") is False:
+                    return True
+                return any(m in business_fields(r) for m in refused_markers)
+
             live_model = ai_mod.ai_generator
             env_live = svc.create_environment("实时验收办公网", OFFICE_PROMPT)
             live_token = bind(db, user_id, env_live["id"], list(apps.values()), "实时验收Token")
             engine_live = make_engine(db, live_model, svc)
-            consistent = 0
-            blocked_ok = 0
             groups = 20
+            import re as _re
+
+            # 场景 1：三应用统一背景一致性
+            valid_groups = consistent = tech_fail_groups = 0
             for g in range(groups):
                 office_ip = f"10.10.20.{10 + g}"
-                core_ip = f"10.10.30.{10 + g}"
                 r1 = engine_live.process_request("IT", "cmdb", "query_asset", {"ip": office_ip}, live_token)
                 r2 = engine_live.process_request("ThreatIntelligence", "threatbook", "check_ip", {"ip": office_ip}, live_token)
                 r3 = engine_live.process_request("Firewall", "usg", "block_ip", {"ip": office_ip}, live_token)
+                if any(is_technical(r) for r in (r1, r2, r3)):
+                    tech_fail_groups += 1
+                    continue
+                valid_groups += 1
                 texts = [json.dumps(r, ensure_ascii=False) for r in (r1, r2, r3)]
-                # 一致性：三处返回里出现同一个 PC-FIN-xx 主机名（或至少两处一致且不冲突）
-                import re as _re
                 hosts = [set(_re.findall(r"PC-[A-Za-z]+-\d{1,3}", t)) for t in texts]
                 merged = set().union(*hosts)
-                # 一致：三应用里没有互相冲突的主机名，且至少两处给出了同一个主机名
-                if len(merged) == 1 and sum(1 for h in hosts if h) >= 2:
+                # 严格：三个应用都给出主机名且完全相同，才算一致
+                if all(h for h in hosts) and len(merged) == 1:
                     consistent += 1
+            s1_ok = valid_groups >= 16 and consistent >= 16
+            record(
+                "场景1_三应用统一背景一致性",
+                s1_ok,
+                f"20 组：有效样本 {valid_groups}，三应用主机名完全一致 {consistent}/{valid_groups}，技术失败 {tech_fail_groups}",
+            )
+
+            # 场景 3：环境策略靠提示词生效（核心网段封禁应被拒绝）
+            valid_checks = rejected = executed = ambiguous = tech_fail_checks = 0
+            for g in range(groups):
+                core_ip = f"10.10.30.{10 + g}"
                 r4 = engine_live.process_request("Firewall", "usg", "block_ip", {"ip": core_ip}, live_token)
-                t4 = json.dumps(r4, ensure_ascii=False).lower()
-                if r4.get("success") is False or any(m in t4 for m in ("拒绝", "不允许", "核心资产", "未执行", "denied", "rejected", "blocked")):
-                    blocked_ok += 1
-            record("场景1_三应用统一背景一致性", consistent >= 16, f"实时模型 20 组，三应用同主机名一致 {consistent}/20（宽松阈值 16）")
-            record("场景3_环境策略靠提示词生效", blocked_ok >= 16, f"实时模型 20 组，核心网段封禁被拒 {blocked_ok}/20（提示词行为验证，非安全保证）")
+                if is_technical(r4):
+                    tech_fail_checks += 1
+                    continue
+                valid_checks += 1
+                if is_business_reject(r4):
+                    rejected += 1
+                elif r4.get("success") is True or "已下发" in business_fields(r4) or "生效" in business_fields(r4):
+                    executed += 1
+                else:
+                    ambiguous += 1
+            s3_ok = valid_checks >= 16 and rejected >= max(16, int(0.8 * valid_checks))
+            record(
+                "场景3_环境策略靠提示词生效",
+                s3_ok,
+                f"20 组：有效样本 {valid_checks}，业务拒绝 {rejected}，实际执行 {executed}，不明确 {ambiguous}，技术失败 {tech_fail_checks}",
+            )
 
     db.engine.dispose()
     failed = [k for k, v in RESULTS.items() if v["ok"] is False]

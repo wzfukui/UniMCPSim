@@ -98,6 +98,10 @@ class Environment(Base):
     __tablename__ = 'environments'
 
     id = Column(Integer, primary_key=True)
+    # 不可复用的身份标识：SQLite 整数主键可能被复用，在途调用按 uid 校验环境身份
+    uid = Column(String(36), unique=True, nullable=False, default=lambda: str(uuid.uuid4()))
+    # 版本：清空记忆或修改环境提示词后递增；组装上下文时记录，写回时核对
+    version = Column(Integer, nullable=False, default=1)
     name = Column(String(100), unique=True, nullable=False)
     prompt = Column(Text, nullable=False)
     enabled = Column(Boolean, default=True)
@@ -212,6 +216,19 @@ class DatabaseManager:
         if 'environment_id' not in columns:
             with self.engine.connect() as conn:
                 conn.execute(text("ALTER TABLE tokens ADD COLUMN environment_id INTEGER"))
+                conn.commit()
+
+        # environments 表若为早期 rc.3 版本创建，补 uid/version 列并回填
+        if 'environments' in inspector.get_table_names():
+            env_cols = [col['name'] for col in inspector.get_columns('environments')]
+            with self.engine.connect() as conn:
+                if 'uid' not in env_cols:
+                    conn.execute(text("ALTER TABLE environments ADD COLUMN uid VARCHAR(36)"))
+                    conn.execute(text("UPDATE environments SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL"))
+                    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_environments_uid ON environments(uid)"))
+                if 'version' not in env_cols:
+                    conn.execute(text("ALTER TABLE environments ADD COLUMN version INTEGER DEFAULT 1"))
+                    conn.execute(text("UPDATE environments SET version = 1 WHERE version IS NULL"))
                 conn.commit()
 
     def _migrate_llm_config_table(self):

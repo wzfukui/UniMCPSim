@@ -10,7 +10,7 @@ from flask import Flask, render_template, request, jsonify, session, redirect, u
 from flask_cors import CORS
 from dotenv import load_dotenv
 from sqlalchemy.exc import IntegrityError
-from models import db_manager, User, Token, Application, AppPermission, AuditLog, PromptTemplate, Environment
+from models import db_manager, User, Token, Application, AppPermission, AuditLog, PromptTemplate, Environment, EnvironmentMemory
 from auth_utils import hash_password, verify_password, login_required, admin_required
 from version import get_version
 from playground_service import playground_service
@@ -345,9 +345,15 @@ def delete_app(app_id):
         if not app:
             return jsonify({'error': '应用不存在'}), 404
 
+        # B2：同一事务清理该应用的环境记忆，避免应用 ID 被复用时旧记忆归入新应用
+        cleared = (
+            session_db.query(EnvironmentMemory)
+            .filter_by(application_id=app_id)
+            .delete(synchronize_session=False)
+        )
         session_db.delete(app)
         session_db.commit()
-        return jsonify({'success': True})
+        return jsonify({'success': True, 'environment_memories_cleared': int(cleared)})
     finally:
         session_db.close()
 
@@ -641,10 +647,15 @@ def get_token_apps(token_id):
 @app.route('/admin/api/tokens/<int:token_id>/apps', methods=['PUT'])
 @admin_required
 def update_token_apps(token_id):
-    """更新Token授权的应用"""
+    """更新Token授权的应用（可选同时更新环境绑定；两者同一事务提交）
+
+    请求体：{"app_ids": [...], "environment_id": <int|null>}
+    - 未提交 environment_id 字段时保持原有绑定不变（兼容旧客户端）
+    - 先完成全部校验，再在同一事务里更新绑定与授权，一起提交
+    """
+    data = request.get_json() or {}
     session_db = db_manager.get_session()
     try:
-        data = request.get_json() or {}
         app_ids = data.get('app_ids', [])
         if not isinstance(app_ids, list):
             return jsonify({'error': 'app_ids必须是数组'}), 400
@@ -661,16 +672,32 @@ def update_token_apps(token_id):
         if invalid_app_ids:
             return jsonify({'error': f'应用不存在: {invalid_app_ids}'}), 400
 
-        # 删除现有权限
-        session_db.query(AppPermission).filter_by(token_id=token_id).delete()
+        has_env_field = 'environment_id' in data
+        new_env_id = token.environment_id
+        if has_env_field:
+            raw_env = data.get('environment_id')
+            if raw_env in ('', None):
+                new_env_id = None
+            else:
+                try:
+                    new_env_id = int(raw_env)
+                except (TypeError, ValueError):
+                    return jsonify({'error': 'environment_id 必须是整数'}), 400
+                if not session_db.query(Environment).filter_by(id=new_env_id).first():
+                    return jsonify({'error': '环境不存在'}), 400
 
-        # 添加新权限
+        # 全部校验通过后，同一事务内更新绑定与授权
+        if has_env_field:
+            token.environment_id = new_env_id
+        session_db.query(AppPermission).filter_by(token_id=token_id).delete(synchronize_session=False)
         for app_id in app_ids:
-            permission = AppPermission(token_id=token_id, application_id=app_id)
-            session_db.add(permission)
-
+            session_db.add(AppPermission(token_id=token_id, application_id=app_id))
         session_db.commit()
-        return jsonify({'success': True})
+        return jsonify({
+            'success': True,
+            'environment_id': token.environment_id,
+            'app_count': len(app_ids),
+        })
     except Exception as e:
         session_db.rollback()
         return jsonify({'error': str(e)}), 400
@@ -743,13 +770,15 @@ def api_get_environment(env_id):
 def api_update_environment(env_id):
     """编辑环境：提示词大幅变更时前端会先确认是否同时清空记忆，通过 clear_memories 传入"""
     data = request.get_json() or {}
+    # 仅接受 JSON 布尔 true，避免非空字符串被当成真
+    clear_memories = data.get('clear_memories') is True
     try:
         env = environment_service.update_environment(
             env_id,
             name=data.get('name'),
             prompt=data.get('prompt'),
             enabled=data.get('enabled'),
-            clear_memories=bool(data.get('clear_memories', False)),
+            clear_memories=clear_memories,
         )
         result = _serialize_env(env)
         stats = environment_service.environment_stats(env_id)
@@ -806,7 +835,8 @@ def api_clear_environment_memories(env_id):
 def api_delete_environment_memory(env_id, memory_id):
     if not environment_service.get_environment(env_id):
         return jsonify({'error': '环境不存在'}), 404
-    ok = environment_service.delete_memory(memory_id)
+    # B1：环境 ID 与记忆 ID 同时匹配才删除，跨环境或不存在一律 404
+    ok = environment_service.delete_memory(env_id, memory_id)
     if not ok:
         return jsonify({'error': '记忆不存在'}), 404
     return jsonify({'success': True})

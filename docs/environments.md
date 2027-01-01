@@ -9,8 +9,8 @@
 
 - **绑定可选，默认不绑定**：未绑定环境的 Token 行为与之前完全一致（不注上下文、不写记忆、响应字段不变）。
 - **绑定后有额外能力**：同一 Token 调用的所有应用都带上同一份环境提示词与共享记忆；多个 Token 可以绑定同一环境、共享同一份记忆。
-- **环境覆盖哪些应用**由绑定 Token 的授权关系推导（Token → AppPermission → Application），没有单独的环境-应用表。
-- **客户端零改造**：仍然使用原来的 `/<Category>/<Product>?token=<token>` 地址，Legacy/Modern 共用，不依赖会话，不需要新 URL / Header / `_meta` / 工具参数。
+- **环境覆盖哪些应用**由绑定 Token 的有效授权关系推导（Token → AppPermission → Application，且应用必须存在并启用），没有单独的环境-应用表。删除应用时会在同一事务清理它的环境记忆。
+- **客户端零改造**：仍然使用原来的 `/<Category>/<Product>?token=<token>` 地址，不依赖会话，不需要新 URL / Header / `_meta` / 工具参数。当前只在默认 Legacy 服务路径实现；独立双时代 PoC（`poc/dual-era-sdk/`）仍使用自己的生成器，尚未接入环境能力。
 
 > 信任范围提示：不同应用权限的 Token 如果绑定同一环境，历史上下文可能间接包含其他应用的信息。第一版把同一环境定位为**同一信任范围**，并按当前 Token 的应用权限筛选历史；管理界面有对应提示。
 
@@ -18,7 +18,7 @@
 
 | 表 | 字段 |
 | --- | --- |
-| `environments` | `id` / `name`（唯一）/ `prompt` / `enabled` / `created_at` / `updated_at` |
+| `environments` | `id` / `uid`（不可复用身份）/ `version`（清空记忆或改提示词时递增）/ `name`（唯一）/ `prompt` / `enabled` / `created_at` / `updated_at` |
 | `environment_memories` | `id` / `environment_id` / `application_id` / `action` / `input` / `output` / `status`(`success`、`rejected`) / `created_at` |
 | `tokens` | 新增可空字段 `environment_id`（空 = 未绑定） |
 
@@ -44,28 +44,30 @@
 - 每次绑定 Token 的调用，在 AI 启用时把**压缩后的输入/输出**写入当前环境的共享记忆：环境 ID、应用 ID、动作、压缩后的输入/输出、结果类型与时间；不额外调用 AI，每次调用仍是一次 AI 请求。
 - 压缩（程序处理，不做语义提取）：去掉 JSON 空白、大数组留 3 条样本 + 总数、重复大字段省略、敏感字段（password/token/secret/api_key/cookie 等）脱敏为 `***`、超长字符串/内容加截断标记「…（已截断）」。
 - 与 `AuditLog` 逻辑分离。
-- 不写入的情况：鉴权失败、参数解析失败、模型超时、无法解析结果等技术性失败（响应含 `error` 或 `code >= 400`）。
-- 业务拒绝（如 `success: false` 或命中拒绝措辞）**会保存**，状态记为 `rejected`，提示词里标注「业务拒绝，未执行」。
+- 不写入的情况：技术性失败（响应含 `error` 字段，例如鉴权失败、参数解析失败、模型超时/无法解析结果），以及带 4xx `code` 但无 `error`、也未命中拒绝措辞的响应。
+- 业务拒绝（`success` 为 `false`，或 `message`/`result`/`status` 等业务字段命中拒绝措辞；可能带 4xx `code` 但没有 `error` 字段）**会保存**，状态记为 `rejected`，提示词里标注「业务拒绝，未执行」。
 - 记忆保存失败被捕获，不影响本次调用结果。
+- 写回在事务内核对：环境身份（`uid` 与 `version`）、Token 当前仍绑定该环境、Token 当前对调用应用仍有效授权（应用存在且启用）；任一变化丢弃本次写回，主调用正常返回。
+- 在途保护：清空记忆或修改提示词会让 `version` 递增；删除环境后 `uid` 不会复用，因此旧上下文持有的身份无法写入新环境。
 
 ## 5. 上下文预算（阶段一）
 
 | 项 | 取值 |
 | --- | --- |
 | 最近记忆 | 10 条 |
-| 相关历史 | 最多 5 条，关键词字符串匹配（IP / 主机名 / 域名 / 用户名 / 工单号 / 策略号，规范化后匹配，不引入向量库） |
+| 相关历史 | 最多 5 条，关键词字符串匹配（IP / 主机名 / 域名 / 用户名 / 工单号 / 策略号，规范化后匹配，不引入向量库）；候选池是每环境**最近 300 条**记忆（不是全部 1000 条） |
 | 单条记忆 | 约 500 Token（超出按比例截断输入/输出） |
-| 历史总预算 | 约 4000 Token，按模型窗口缩减（`history_budget()`），超预算时优先保留相关历史 |
+| 历史总预算 | 约 4000 Token；`history_budget()` 按模型窗口估算并缩减（模型名含 `4o`/`gpt-4`/`qwen`/`deepseek`/`glm`/`claude` 视为 128k，其余按 32k；预算 = min(4000, max(1200, 25% 窗口))）。常见 32k 及以上模型实际就是 4000，只有小窗口才会缩减；这是估算预算，不含精确输出预留 |
 | 环境提示词 | 建议 ≤ 2000 Token；超出时创建/编辑页有提示，生成时截断并标注 |
 | 每环境记忆上限 | 1000 条，超出自动清理最旧记录；界面可手动删除指定记忆或清空 |
 
 ## 6. 管理后台
 
-- **模拟环境页**（导航「模拟环境」）：一张表单卡片创建（名称 + 提示词 + 5 个示例下拉），列表显示调用数（记忆条数）、覆盖应用数、最近记忆条数、上下文 Token 量估算；操作：编辑提示词、查看/删除记忆、清空记忆、删除环境。
+- **模拟环境页**（导航「模拟环境」）：一张表单卡片创建（名称 + 提示词 + 5 个示例下拉），列表显示调用数（记忆条数）、覆盖应用数、最近记忆条数、上下文 Token 量估算；操作：编辑提示词、查看/删除记忆（删除按环境归属校验，跨环境 404）、清空记忆、删除环境；异步记忆列表响应过期时忽略，避免切换环境竞态。
 - 提示词大幅变更（长度变化 > 30% 或绝对变化 > 120 字）且已有记忆时，保存前会询问是否同时清空记忆。
-- **Token 管理页**：新增「绑定环境」列；创建 Token 与权限管理弹窗都可以选择绑定环境（「不绑定」为默认）。
+- **Token 管理页**：新增「绑定环境」列；创建 Token 与权限管理弹窗都可以选择绑定环境（「不绑定」为默认）。环境绑定与应用授权在同一次请求、同一事务提交；环境列表加载失败时禁止修改绑定，保留原绑定。
 - **Playground**：不做全局切换器，只在配置区增加「按环境验证」下拉，选中环境后把绑定它的 Token 应用连接写入配置，便于验证。
-- API：`/admin/api/environments`（GET/POST）、`/admin/api/environments/<id>`（GET/PUT/DELETE）、`/admin/api/environments/<id>/memories`（GET/DELETE）、`/admin/api/environments/<id>/memories/<memory_id>`（DELETE）、`/admin/api/environments/examples`（GET）。
+- API：`/admin/api/environments`（GET/POST）、`/admin/api/environments/<id>`（GET/PUT/DELETE）、`/admin/api/environments/<id>/memories`（GET/DELETE）、`/admin/api/environments/<id>/memories/<memory_id>`（DELETE，按环境归属校验）、`/admin/api/environments/examples`（GET）；`PUT /admin/api/tokens/<id>/apps` 可同时提交 `app_ids` 与 `environment_id`（同一事务，缺省 `environment_id` 字段时保留原绑定）。
 
 ## 7. 演进分期（明确不假装不存在）
 
