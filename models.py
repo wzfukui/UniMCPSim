@@ -51,6 +51,8 @@ class Application(Base):
     __tablename__ = 'applications'
 
     id = Column(Integer, primary_key=True)
+    # 不可复用的身份标识：SQLite 删除后整数主键可能被新应用复用，在途调用写回时按 uid 核对
+    uid = Column(String(36), unique=True, nullable=False, default=lambda: str(uuid.uuid4()))
     name = Column(String(50), unique=True, nullable=False)  # e.g., "WeChat"
     category = Column(String(50), nullable=False)  # e.g., "IM"
     display_name = Column(String(100), nullable=False)
@@ -206,29 +208,43 @@ class DatabaseManager:
         self._migrate_environment_columns()
 
     def _migrate_environment_columns(self):
-        """迁移 tokens 表，添加可选的 environment_id 字段（旧库兼容）"""
+        """旧库兼容迁移（每一步都可重复执行；中断后重启可继续补齐）
+
+        步骤互相独立：补列只在缺列时执行；空值回填、唯一索引、版本有效性每次都检查，
+        因此中途失败（列已加但回填/索引未完成）后再次启动不会跳过剩余修复。
+        """
         from sqlalchemy import text, inspect
 
-        inspector = inspect(self.engine)
-        if 'tokens' not in inspector.get_table_names():
-            return
-        columns = [col['name'] for col in inspector.get_columns('tokens')]
-        if 'environment_id' not in columns:
-            with self.engine.connect() as conn:
-                conn.execute(text("ALTER TABLE tokens ADD COLUMN environment_id INTEGER"))
+        tables = set(inspect(self.engine).get_table_names())
+        with self.engine.connect() as conn:
+            if 'tokens' in tables:
+                cols = {c['name'] for c in inspect(self.engine).get_columns('tokens')}
+                if 'environment_id' not in cols:
+                    conn.execute(text("ALTER TABLE tokens ADD COLUMN environment_id INTEGER"))
                 conn.commit()
 
-        # environments 表若为早期 rc.3 版本创建，补 uid/version 列并回填
-        if 'environments' in inspector.get_table_names():
-            env_cols = [col['name'] for col in inspector.get_columns('environments')]
-            with self.engine.connect() as conn:
-                if 'uid' not in env_cols:
+            if 'environments' in tables:
+                cols = {c['name'] for c in inspect(self.engine).get_columns('environments')}
+                if 'uid' not in cols:
                     conn.execute(text("ALTER TABLE environments ADD COLUMN uid VARCHAR(36)"))
-                    conn.execute(text("UPDATE environments SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL"))
-                    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_environments_uid ON environments(uid)"))
-                if 'version' not in env_cols:
+                if 'version' not in cols:
                     conn.execute(text("ALTER TABLE environments ADD COLUMN version INTEGER DEFAULT 1"))
-                    conn.execute(text("UPDATE environments SET version = 1 WHERE version IS NULL"))
+                conn.commit()
+                # 以下步骤每次启动都检查：空 uid 回填 → 唯一索引 → 无效 version 置 1
+                conn.execute(text("UPDATE environments SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL"))
+                conn.commit()
+                conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_environments_uid ON environments(uid)"))
+                conn.execute(text("UPDATE environments SET version = 1 WHERE version IS NULL OR version < 1"))
+                conn.commit()
+
+            if 'applications' in tables:
+                cols = {c['name'] for c in inspect(self.engine).get_columns('applications')}
+                if 'uid' not in cols:
+                    conn.execute(text("ALTER TABLE applications ADD COLUMN uid VARCHAR(36)"))
+                conn.commit()
+                conn.execute(text("UPDATE applications SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL"))
+                conn.commit()
+                conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_applications_uid ON applications(uid)"))
                 conn.commit()
 
     def _migrate_llm_config_table(self):

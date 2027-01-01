@@ -103,7 +103,7 @@
         <div class="modal-content" style="max-width: 980px;">
             <div class="d-flex justify-between align-center">
                 <h3 class="modal-title" style="margin: 0;">环境记忆：<span id="memoryEnvName"></span></h3>
-                <button type="button" onclick="clearMemories()" class="btn btn-sm btn-danger">清空全部记忆</button>
+                <button type="button" id="clearMemoriesBtn" onclick="clearMemories()" class="btn btn-sm btn-danger">清空全部记忆</button>
             </div>
             <div style="max-height: 60vh; overflow-y: auto; margin-top: .75rem;" id="memoryList"></div>
             <div class="d-flex gap-2" style="margin-top: .75rem;">
@@ -269,25 +269,47 @@
             loadEnvironments();
         }
 
+        function setMemoryBusy(busy) {
+            const btn = document.getElementById('clearMemoriesBtn');
+            if (btn) btn.disabled = busy;
+        }
+
         async function showMemories(id) {
             currentMemoryEnvId = id;
             const env = environments.find(e => e.id === id);
             document.getElementById('memoryEnvName').textContent = env ? env.name : ('#' + id);
-            await reloadMemories();
+            // 只允许最新请求打开弹窗：加载期间先清空旧列表并禁用操作
+            const ok = await loadMemoriesFor(id);
+            if (!ok || id !== currentMemoryEnvId) return;
             document.getElementById('memoryModal').classList.add('show');
         }
 
         async function reloadMemories() {
-            const envId = currentMemoryEnvId;
+            return loadMemoriesFor(currentMemoryEnvId);
+        }
+
+        async function loadMemoriesFor(envId) {
             const seq = ++memoryListSeq;
-            const res = await fetch('/admin/api/environments/' + envId + '/memories?limit=50');
-            const list = await res.json();
-            // 过期响应（已切换环境或有更新的请求）直接忽略，避免把旧环境记忆渲染到新环境窗口
-            if (seq !== memoryListSeq || envId !== currentMemoryEnvId) return;
             const box = document.getElementById('memoryList');
+            box.innerHTML = '<div style="padding: 1rem; color: var(--text-200);">加载中…</div>';
+            setMemoryBusy(true);
+            let list;
+            try {
+                const res = await fetch('/admin/api/environments/' + envId + '/memories?limit=50');
+                list = await res.json();
+            } catch (e) {
+                if (seq === memoryListSeq) {
+                    box.innerHTML = '<div style="padding: 1rem; color: var(--danger, #c00);">加载失败</div>';
+                    setMemoryBusy(false);
+                }
+                return false;
+            }
+            // 过期响应（已切换环境或有更新的请求）直接丢弃：不渲染、不打开弹窗
+            if (seq !== memoryListSeq || envId !== currentMemoryEnvId) return false;
             if (!list.length) {
                 box.innerHTML = '<div style="padding: 1rem; color: var(--text-200);">暂无记忆（只有绑定了该环境的 Token 成功或业务拒绝的调用才会写入）</div>';
-                return;
+                setMemoryBusy(false);
+                return true;
             }
             box.innerHTML = list.map(m => `
                 <div class="card" style="margin-bottom: .6rem; padding: .6rem;">
@@ -303,6 +325,8 @@
                     <div style="font-size: .85em; margin-top: .25rem;"><strong>输出：</strong><code style="white-space: pre-wrap; word-break: break-all;">${escapeHtml(m.output)}</code></div>
                 </div>
             `).join('');
+            setMemoryBusy(false);
+            return true;
         }
 
         async function deleteMemory(memoryId) {

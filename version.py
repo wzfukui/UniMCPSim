@@ -3,11 +3,21 @@
 UniMCPSim Version Information
 """
 
-__version__ = "2.13.0-rc.4"
-__version_info__ = (2, 13, 0, "rc", 4)
+__version__ = "2.13.0-rc.5"
+__version_info__ = (2, 13, 0, "rc", 5)
 
 # Version history
 VERSION_HISTORY = {
+    "2.13.0-rc.5": {
+        "date": "2027-01-02",
+        "features": [
+            "复审 P1：应用/Token 不可复用身份（applications.uid、token 字符串核对），防删除重建 ID 复用串号",
+            "复审 P1：写回短事务先取 SQLite 写锁后统一校验与插入；清空请求零记忆也原子递增版本",
+            "复审 P1：Token 权限弹窗请求序号与一次性填充，加载完成前禁止保存",
+            "复审 P1：创建 Token / 独立 PATCH / 权限 PUT 绑定路径同事务锁环境行校验，避免悬空绑定",
+            "迁移中断恢复幂等化；测试与文档补齐；双时代全量迁移仍未合入，默认服务仍为 Legacy"
+        ]
+    },
     "2.13.0-rc.4": {
         "date": "2027-01-02",
         "features": [

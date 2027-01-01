@@ -20,6 +20,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
+from sqlalchemy import func
+
 from models import (
     db_manager,
     Environment,
@@ -314,10 +316,14 @@ class EnvironmentService:
                 cleared = session.query(EnvironmentMemory).filter_by(environment_id=env_id).delete(
                     synchronize_session=False
                 )
-            # 背景变更或清空记忆后递增版本：在途调用持有的旧版本写回会被丢弃
-            if background_changed or cleared:
-                env.version = int(env.version or 1) + 1
+            # 背景变更或请求清空（即使当前 0 条记忆）都递增版本：在途调用持有的旧版本写回会被丢弃
+            if background_changed or clear_memories:
+                session.query(Environment).filter(Environment.id == env_id).update(
+                    {Environment.version: func.coalesce(Environment.version, 1) + 1},
+                    synchronize_session=False,
+                )
             session.commit()
+            session.refresh(env)
             result = self._env_to_dict(env)
             result["memory_cleared"] = cleared
             return result
@@ -353,8 +359,15 @@ class EnvironmentService:
             token_ids = [t.id for t in session.query(Token).filter_by(environment_id=env_id).all()]
             app_ids = set()
             if token_ids:
-                perms = session.query(AppPermission).filter(AppPermission.token_id.in_(token_ids)).all()
-                app_ids = {p.application_id for p in perms}
+                # 覆盖应用统计与有效授权同口径：排除已删除或禁用的应用
+                rows = (
+                    session.query(AppPermission.application_id)
+                    .join(Application, AppPermission.application_id == Application.id)
+                    .filter(AppPermission.token_id.in_(token_ids), Application.enabled == True)  # noqa: E712
+                    .distinct()
+                    .all()
+                )
+                app_ids = {row[0] for row in rows}
             total = session.query(EnvironmentMemory).filter_by(environment_id=env_id).count()
             recent = (
                 session.query(EnvironmentMemory)
@@ -414,14 +427,22 @@ class EnvironmentService:
         params: Any,
         response: Any,
         env_identity: Optional[Dict[str, Any]] = None,
+        app_uid: Optional[str] = None,
     ) -> Optional[int]:
         """把一次调用写入环境共享记忆。
 
-        B3：写回事务内核对——环境版本（组装上下文时记录）、当前 Token 绑定、
-        当前有效应用授权；任一变化则丢弃本次写回（返回 None），不影响主调用。
+        并发/身份保护（B2/B3）：
+        - 先做一次无害 UPDATE 取 SQLite 写锁（短事务只覆盖校验+落库，不跨 AI 调用），
+          避免「SELECT 通过后被清空/撤权/改绑/删除用户插入」的窗口；
+        - 事务内核对：环境 uid+version（组装上下文时记录）、Token 仍在且启用且仍绑定该环境、
+          Token 字符串与请求开始时一致（防 Token 删除重建后 ID 复用）、
+          应用存在且启用且 uid 与请求开始时一致（防应用删除重建后 ID 复用）、
+          该 Token 当前对该应用仍有授权。
+        任一条件不满足则丢弃本次写回（返回 None），不影响主调用。
         """
         env_id = (token_info or {}).get("environment_id")
         token_id = (token_info or {}).get("id")
+        token_str = (token_info or {}).get("token")
         if not env_id or not token_id:
             return None
         status = self.classify_response(response)
@@ -437,24 +458,55 @@ class EnvironmentService:
 
         session = self.db.get_session()
         try:
+            # 短事务取写锁：SQLite 的 SELECT 不会开启写事务，这里用对目标环境行的无害 UPDATE
+            # 立即拿到 RESERVED 锁；其他写者（清空/改绑/删环境/撤权）必须等本事务结束。
+            locked = (
+                session.query(Environment)
+                .filter(Environment.id == env_id)
+                .update({Environment.version: Environment.version}, synchronize_session=False)
+            )
+            if not locked:
+                session.rollback()
+                return None
+
             env = session.query(Environment).filter_by(id=env_id).first()
             if not env or not env.enabled:
+                session.rollback()
                 return None
-            # 组装上下文时若记录了环境身份，核对 uid 与版本（清空/改提示词/删除重建都会变）
             if env_identity is not None:
                 if env_identity.get("environment_id") not in (None, env_id):
+                    session.rollback()
                     return None
                 if env.uid != env_identity.get("environment_uid"):
+                    session.rollback()
                     return None
                 if int(env.version or 1) != int(env_identity.get("environment_version") or 1):
+                    session.rollback()
                     return None
-            # 当前 Token 仍存在、启用且仍绑定这个环境
+            # 当前 Token：存在、启用、仍绑定该环境；若请求带 token 字符串则必须一致（防 ID 复用）
             token = session.query(Token).filter_by(id=token_id).first()
             if not token or not token.enabled or token.environment_id != env_id:
+                session.rollback()
                 return None
-            # 当前有效应用授权：应用必须仍存在且启用、且该 Token 仍被授权调用它
-            allowed = self.get_valid_token_app_ids(token.id, session=session)
-            if app_id not in allowed:
+            if token_str is not None and token.token != token_str:
+                session.rollback()
+                return None
+            # 应用：存在、启用、uid 与请求开始时一致（防删除重建后整数 ID 复用）
+            app_row = session.query(Application).filter_by(id=app_id).first()
+            if not app_row or not app_row.enabled:
+                session.rollback()
+                return None
+            if app_uid is not None and app_row.uid != app_uid:
+                session.rollback()
+                return None
+            # 该 Token 当前对该应用仍有授权
+            perm = (
+                session.query(AppPermission)
+                .filter_by(token_id=token_id, application_id=app_id)
+                .first()
+            )
+            if perm is None:
+                session.rollback()
                 return None
 
             memory = EnvironmentMemory(
@@ -548,10 +600,11 @@ class EnvironmentService:
                 .filter_by(environment_id=env_id)
                 .delete(synchronize_session=False)
             )
-            env = session.query(Environment).filter_by(id=env_id).first()
-            if env is not None:
-                # 清空即重置背景：版本递增，在途调用按旧版本写回会被丢弃
-                env.version = int(env.version or 1) + 1
+            # 清空即重置背景：数据库原子递增版本，在途调用按旧版本写回会被丢弃
+            session.query(Environment).filter(Environment.id == env_id).update(
+                {Environment.version: func.coalesce(Environment.version, 1) + 1},
+                synchronize_session=False,
+            )
             session.commit()
             return int(deleted)
         finally:

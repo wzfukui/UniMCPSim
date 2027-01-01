@@ -869,7 +869,8 @@ def test_b3_inflight_write_discarded_after_clear_prompt_change_and_recreate(worl
     ctx3 = svc.build_environment_context(ti2, None, "block_ip", {"ip": "10.4.4.8"})
     assert svc.record_memory(ti2, App(), "block_ip", {"ip": "10.4.4.8"}, {"success": True}, env_identity=ctx3) is not None
     assert len(svc.list_memories(recreated["id"])) == 1
-    assert recreated["id"] == old_id or recreated["id"] != old_id  # 无论是否复用 ID，都按 uid 校验
+    assert recreated["id"] == old_id  # SQLite 复用了整数 ID
+    assert recreated["uid"] != old_uid  # 但 uid 不同，串号被身份校验拦住
 
 
 def test_b3_inflight_write_discarded_on_token_rebind(world):
@@ -966,3 +967,283 @@ def test_b4_token_permissions_and_environment_binding_are_atomic(admin_client):
     r = client.put(f"/admin/api/tokens/{tok}/apps", json={"app_ids": [info["apps"]["fw"]], "environment_id": env2["id"]})
     assert r.status_code == 200
     assert token_state()[0] == env2["id"]
+
+
+# --------------------------------------------------------------------------
+# 复审 P1 回归（rc.5）
+# --------------------------------------------------------------------------
+
+def test_b2_app_recreated_same_id_and_reauthorized_inflight_still_discarded(admin_client):
+    """B2 关键缺口：删除→同 ID 重建→重新授权给原 Token，在途旧调用仍必须被丢弃（应用 uid 校验）"""
+    client, svc, db, info = admin_client
+    env = client.post("/admin/api/environments", json={"name": "复用重授权环境", "prompt": "背景：" + "说明。" * 10}).get_json()
+    fw_id = info["apps"]["fw"]
+    token_id = _bind_token(db, info["user_id"], env["id"], [fw_id], "复用重授权Token")
+    session = db.get_session()
+    old_uid = session.query(Application).filter_by(id=fw_id).first().uid
+    token_str = session.query(Token).filter_by(id=token_id).first().token
+    session.close()
+    token_info = {"id": token_id, "environment_id": env["id"], "token": token_str}
+    ctx = svc.build_environment_context(token_info, None, "block_ip", {"ip": "10.8.8.8"})
+
+    assert client.delete(f"/admin/api/apps/{fw_id}").status_code == 200
+    # 重建应用（SQLite 复用同一整数 ID）并重新授权给原 Token
+    session = db.get_session()
+    new_app = Application(name="usg_v2", category="Firewall", display_name="新防火墙v2", enabled=True, template={"actions": []})
+    session.add(new_app)
+    session.flush()
+    assert new_app.id == fw_id
+    assert new_app.uid != old_uid
+    session.add(AppPermission(token_id=token_id, application_id=new_app.id))
+    session.commit()
+    new_uid = new_app.uid
+    session.close()
+
+    class OldApp:
+        id = fw_id
+
+    # 旧应用 uid 的在途写回被丢弃（尽管当前有效授权集合包含这个整数 ID）
+    assert svc.record_memory(token_info, OldApp(), "block_ip", {"ip": "10.8.8.8"},
+                             {"success": True}, env_identity=ctx, app_uid=old_uid) is None
+    assert svc.list_memories(env["id"]) == []
+
+    # 新应用（新 uid、已授权）的调用可以正常写入
+    saved = svc.record_memory(token_info, OldApp(), "block_ip", {"ip": "10.8.8.9"},
+                              {"success": True}, env_identity=ctx, app_uid=new_uid)
+    assert saved is not None
+    assert len(svc.list_memories(env["id"])) == 1
+
+
+def test_b2_token_recreated_same_id_discards_inflight(world):
+    """B2：Token 删除重建后整数 ID 复用，旧调用按 token 字符串核对被丢弃"""
+    db, svc, info = world
+    env = svc.create_environment("Token复用环境", "背景：" + "说明。" * 10)
+    session = db.get_session()
+    old_token = Token(name="老Token", user_id=info["user_id"], environment_id=env["id"])
+    session.add(old_token)
+    session.flush()
+    old_id, old_str = old_token.id, old_token.token
+    session.add(AppPermission(token_id=old_token.id, application_id=info["apps"]["fw"]))
+    session.commit()
+    session.close()
+
+    old_info = {"id": old_id, "environment_id": env["id"], "token": old_str}
+    ctx = svc.build_environment_context(old_info, None, "block_ip", {"ip": "10.9.9.9"})
+
+    # 删除旧 Token（权限随 ORM 级联删除），同环境新建一个 Token（SQLite 复用整数 ID、但 token 字符串不同）
+    session = db.get_session()
+    session.delete(session.query(Token).filter_by(id=old_id).first())
+    session.commit()
+    new_token = Token(name="新Token", user_id=info["user_id"], environment_id=env["id"])
+    session.add(new_token)
+    session.flush()
+    assert new_token.id == old_id
+    assert new_token.token != old_str
+    session.add(AppPermission(token_id=new_token.id, application_id=info["apps"]["fw"]))
+    session.commit()
+    session.close()
+
+    class App:
+        id = info["apps"]["fw"]
+
+    assert svc.record_memory(old_info, App(), "block_ip", {"ip": "10.9.9.9"},
+                             {"success": True}, env_identity=ctx) is None
+    assert svc.list_memories(env["id"]) == []
+
+
+def test_b3_uid_change_alone_discards_write(world):
+    """B3：仅 uid 变化（版本不变）也必须丢弃旧写回，独立证明 uid 校验生效"""
+    db, svc, info = world
+    env = svc.create_environment("UID独立证明", "背景：" + "说明。" * 10)
+    token_id = _bind_token(db, info["user_id"], env["id"], [info["apps"]["fw"]], "UIDToken")
+    ti = {"id": token_id, "environment_id": env["id"]}
+    ctx = svc.build_environment_context(ti, None, "block_ip", {"ip": "10.11.11.11"})
+
+    session = db.get_session()
+    session.query(Environment).filter_by(id=env["id"]).update({Environment.uid: "some-other-uid"})
+    session.commit()
+    session.close()
+    assert svc.get_environment(env["id"])["version"] == ctx["environment_version"]
+
+    class App:
+        id = info["apps"]["fw"]
+
+    assert svc.record_memory(ti, App(), "block_ip", {"ip": "10.11.11.11"}, {"success": True}, env_identity=ctx) is None
+    assert svc.list_memories(env["id"]) == []
+
+
+def test_b3_clear_with_zero_memories_still_bumps_version(world):
+    """B3：编辑接口请求清空但当前 0 条记忆时也必须递增版本"""
+    db, svc, info = world
+    env = svc.create_environment("零记忆清空", "背景：" + "说明。" * 10)
+    token_id = _bind_token(db, info["user_id"], env["id"], [info["apps"]["fw"]], "零记忆Token")
+    ti = {"id": token_id, "environment_id": env["id"]}
+    ctx = svc.build_environment_context(ti, None, "block_ip", {"ip": "10.12.12.12"})
+    assert svc.list_memories(env["id"]) == []
+
+    updated = svc.update_environment(env["id"], prompt=env["prompt"], clear_memories=True)
+    assert updated["memory_cleared"] == 0
+    assert updated["version"] == ctx["environment_version"] + 1
+
+    class App:
+        id = info["apps"]["fw"]
+
+    assert svc.record_memory(ti, App(), "block_ip", {"ip": "10.12.12.12"}, {"success": True}, env_identity=ctx) is None
+
+    # 独立 clear 接口在 0 条记忆时同样递增
+    v = svc.get_environment(env["id"])["version"]
+    assert svc.clear_memories(env["id"]) == 0
+    assert svc.get_environment(env["id"])["version"] == v + 1
+
+
+def test_b3_process_request_passes_identity_and_app_uid(world, monkeypatch):
+    """B3：process_request 组装后把 env 身份和 app uid 传给写回，且写回确用该身份"""
+    import mcp_server
+
+    db, svc, info = world
+    env = svc.create_environment("身份传递验证", "背景：" + "说明。" * 10)
+    token_id = _bind_token(db, info["user_id"], env["id"], [info["apps"]["fw"]], "身份验证Token")
+    session = db.get_session()
+    token_str = session.query(Token).filter_by(id=token_id).first().token
+    app_row = session.query(Application).filter_by(id=info["apps"]["fw"]).first()
+    app_uid = app_row.uid
+    session.close()
+
+    captured = {}
+    original = svc.record_memory
+
+    def spy(*args, **kwargs):
+        captured.update(kwargs)
+        return original(*args, **kwargs)
+
+    class Stub:
+        enabled = True
+        model = "stub"
+
+        def generate_response(self, app_info, action, parameters, action_def=None, environment_context=None):
+            return {"success": True, "ip": parameters.get("ip")}
+
+    monkeypatch.setattr(mcp_server, "ai_generator", Stub())
+    monkeypatch.setattr(mcp_server, "environment_service", svc)
+    monkeypatch.setattr(svc, "record_memory", spy)
+    eng = mcp_server.SimulatorEngine()
+    eng.db = db
+    eng.process_request("Firewall", "usg", "block_ip", {"ip": "10.13.13.13"}, token_str)
+
+    assert captured.get("env_identity") is not None
+    assert captured["env_identity"]["environment_uid"] == env["uid"]
+    assert captured["env_identity"]["environment_version"] == env["version"]
+    assert captured.get("app_uid") == app_uid
+    memories = svc.list_memories(env["id"])
+    assert len(memories) == 1 and memories[0]["application_id"] == info["apps"]["fw"]
+
+
+def test_b4_midwrite_failure_rolls_back_binding_and_permissions(admin_client):
+    """B4：提交阶段失败时，环境绑定与授权一起回滚（不留半截数据）"""
+    client, svc, db, info = admin_client
+    env1 = client.post("/admin/api/environments", json={"name": "回滚环境1", "prompt": "背景1：" + "说明。" * 10}).get_json()
+    env2 = client.post("/admin/api/environments", json={"name": "回滚环境2", "prompt": "背景2：" + "说明。" * 10}).get_json()
+    tok = client.post("/admin/api/tokens", json={"name": "回滚Token", "app_ids": [info["apps"]["cmdb"]],
+                                                 "environment_id": env1["id"]}).get_json()["id"]
+
+    def state():
+        t = next(x for x in client.get("/admin/api/tokens").get_json() if x["id"] == tok)
+        apps = client.get(f"/admin/api/tokens/{tok}/apps").get_json()
+        return t["environment_id"], sorted(a["id"] for a in apps)
+
+    assert state() == (env1["id"], [info["apps"]["cmdb"]])
+
+    real_get = db.get_session
+
+    class FailingSession:
+        def __init__(self, real):
+            self._real = real
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+        def commit(self):
+            raise RuntimeError("simulated commit failure")
+
+    db.get_session = lambda: FailingSession(real_get())
+    try:
+        resp = client.put(f"/admin/api/tokens/{tok}/apps",
+                          json={"app_ids": [info["apps"]["fw"]], "environment_id": env2["id"]})
+    finally:
+        db.get_session = real_get
+
+    assert resp.status_code == 400
+    assert state() == (env1["id"], [info["apps"]["cmdb"]])
+
+
+def test_stats_app_count_excludes_disabled_applications(world):
+    db, svc, info = world
+    env = svc.create_environment("统计口径", "背景：" + "说明。" * 10)
+    _bind_token(db, info["user_id"], env["id"], [info["apps"]["cmdb"], info["apps"]["fw"]], "统计Token")
+    assert svc.environment_stats(env["id"])["app_count"] == 2
+    session = db.get_session()
+    session.query(Application).filter_by(id=info["apps"]["fw"]).update({Application.enabled: False})
+    session.commit()
+    session.close()
+    assert svc.environment_stats(env["id"])["app_count"] == 1
+
+
+def test_rc3_environment_table_backfills_uid_version_index_and_recovers(tmp_path):
+    """P2：rc.3 存量环境表回填 uid/version + 唯一索引；模拟中断后重启可继续补齐"""
+    import sqlite3
+
+    db_path = tmp_path / "rc3.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, password_hash TEXT, is_admin BOOLEAN,
+                            created_at DATETIME, updated_at DATETIME);
+        CREATE TABLE tokens (id INTEGER PRIMARY KEY, token TEXT, name TEXT, user_id INTEGER, enabled BOOLEAN,
+                             created_at DATETIME, last_used DATETIME, environment_id INTEGER);
+        CREATE TABLE applications (id INTEGER PRIMARY KEY, name TEXT, category TEXT, display_name TEXT,
+                                   description TEXT, ai_notes TEXT, template JSON, enabled BOOLEAN,
+                                   created_at DATETIME, updated_at DATETIME);
+        CREATE TABLE environments (id INTEGER PRIMARY KEY, name TEXT, prompt TEXT, enabled BOOLEAN,
+                                   created_at DATETIME, updated_at DATETIME);
+        INSERT INTO users (id, username, password_hash, is_admin) VALUES (1, 'admin', 'x', 1);
+        INSERT INTO applications (id, name, category, display_name, enabled) VALUES (1, 'usg', 'Firewall', '防火墙', 1);
+        INSERT INTO environments (id, name, prompt, enabled) VALUES (1, '老环境A', '背景A', 1);
+        INSERT INTO environments (id, name, prompt, enabled) VALUES (2, '老环境B', '背景B', 1);
+        INSERT INTO tokens (id, token, name, user_id, enabled, environment_id) VALUES (1, 'tok-legacy', '旧Token', 1, 1, 1);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    db = DatabaseManager(f"sqlite:///{db_path}")
+    session = db.get_session()
+    envs = session.query(Environment).order_by(Environment.id).all()
+    assert [e.uid and len(e.uid) for e in envs] and len({e.uid for e in envs}) == 2
+    assert all(e.version == 1 for e in envs)
+    app_row = session.query(Application).filter_by(id=1).first()
+    assert app_row.uid and len(app_row.uid) >= 16
+    session.close()
+
+    conn = sqlite3.connect(db_path)
+    idx = [row[1] for row in conn.execute("PRAGMA index_list('environments')").fetchall()]
+    assert "ix_environments_uid" in idx
+    app_idx = [row[1] for row in conn.execute("PRAGMA index_list('applications')").fetchall()]
+    assert "ix_applications_uid" in app_idx
+    # 模拟中断状态：一条 uid 为空、索引缺失，再启动应自动补齐
+    conn.execute("UPDATE environments SET uid = NULL WHERE id = 1")
+    conn.execute("DROP INDEX ix_environments_uid")
+    conn.execute("UPDATE applications SET uid = NULL WHERE id = 1")
+    conn.commit()
+    conn.close()
+    db.engine.dispose()
+
+    db2 = DatabaseManager(f"sqlite:///{db_path}")
+    session = db2.get_session()
+    envs = session.query(Environment).order_by(Environment.id).all()
+    assert all(e.uid for e in envs) and len({e.uid for e in envs}) == 2
+    assert session.query(Application).filter_by(id=1).first().uid
+    session.close()
+    conn = sqlite3.connect(db_path)
+    assert "ix_environments_uid" in [row[1] for row in conn.execute("PRAGMA index_list('environments')").fetchall()]
+    conn.close()
+    db2.engine.dispose()

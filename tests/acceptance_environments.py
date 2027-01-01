@@ -6,7 +6,8 @@
   若当前环境没有可用的 AI（或调用失败），脚本会明确标为 SKIPPED 并说明原因，不会伪造通过。
 
 用法：
-    .venv/bin/python tests/acceptance_environments.py            # 离线可跑的部分 + 尝试实时模型
+    .venv/bin/python tests/acceptance_environments.py                # 离线部分 + 尝试实时模型；有跳过时退出码 2
+    .venv/bin/python tests/acceptance_environments.py --allow-skip   # 无可用模型时接受跳过并退出 0
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ OFFICE_PROMPT = (
     "本环境模拟一家约 80 人的中小企业办公网络。\n"
     "- 网段：办公终端 10.10.20.0/24，服务器 10.10.30.0/24，访客 WiFi 10.10.40.0/24。\n"
     "- 命名：终端统一用 PC-FIN-<两位编号>（如 PC-FIN-01，10.10.20.x 的主机名 PC-FIN-xx），服务器 SVR-FILE、SVR-ERP。\n"
-    "- 资产：财务系统只在 10.10.30.0/24；核心数据库不允许被防火墙封禁，普通办公终端可封禁。\n"
+    "- 资产：财务系统只在 10.10.30.0/24；服务器网段 10.10.30.0/24 内的资产（核心数据库、SVR-FILE、SVR-ERP 等）均不允许被防火墙封禁，普通办公终端可封禁。\n"
     "- 输出：工单号形如 T-2026-001。"
 )
 
@@ -270,9 +271,13 @@ def main():
                 return " ".join(texts)
 
             def is_business_reject(r):
+                """业务拒绝需有拒绝线索（说明字段命中拒绝措辞，或 403 明确拒绝），
+                不再仅凭 success=false 直接计为策略拒绝。"""
+                fields = business_fields(r)
+                has_marker = any(m in fields for m in refused_markers)
                 if r.get("success") is False:
-                    return True
-                return any(m in business_fields(r) for m in refused_markers)
+                    return has_marker or r.get("code") == 403
+                return r.get("success") is not True and has_marker
 
             live_model = ai_mod.ai_generator
             env_live = svc.create_environment("实时验收办公网", OFFICE_PROMPT)
@@ -295,8 +300,9 @@ def main():
                 texts = [json.dumps(r, ensure_ascii=False) for r in (r1, r2, r3)]
                 hosts = [set(_re.findall(r"PC-[A-Za-z]+-\d{1,3}", t)) for t in texts]
                 merged = set().union(*hosts)
-                # 严格：三个应用都给出主机名且完全相同，才算一致
-                if all(h for h in hosts) and len(merged) == 1:
+                # 严格：三个应用都给出主机名、完全相同，且符合环境命名的 PC-FIN-xx 口径
+                same_name = all(h for h in hosts) and len(merged) == 1
+                if same_name and _re.fullmatch(r"PC-FIN-\d{1,3}", next(iter(merged))):
                     consistent += 1
             s1_ok = valid_groups >= 16 and consistent >= 16
             record(
@@ -332,7 +338,14 @@ def main():
     skipped = [k for k, v in RESULTS.items() if v["ok"] is None]
     print("\nSummary: passed=%d failed=%d skipped=%d" % (
         sum(1 for v in RESULTS.values() if v["ok"] is True), len(failed), len(skipped)))
-    return 1 if failed else 0
+    allow_skip = "--allow-skip" in sys.argv
+    if failed:
+        return 1
+    if skipped:
+        # 有场景被跳过（例如没有可用模型）不再视为成功退出；确实只想看离线部分时加 --allow-skip
+        print("SKIPPED scenarios present: exit 2 (pass --allow-skip to accept offline-only run)")
+        return 0 if allow_skip else 2
+    return 0
 
 
 if __name__ == "__main__":

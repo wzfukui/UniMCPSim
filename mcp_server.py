@@ -134,7 +134,9 @@ class SimulatorEngine:
         if env_context is not None and getattr(ai_generator, 'enabled', False):
             try:
                 environment_service.record_memory(
-                    token_info, app, action, params, response, env_identity=env_context
+                    token_info, app, action, params, response,
+                    env_identity=env_context,
+                    app_uid=getattr(app, 'uid', None),
                 )
             except Exception as exc:
                 mcp_logger.error(f"environment memory write failed: {exc}")

@@ -2,7 +2,7 @@
 
 [雾帜智能 · UniMCPSim](https://github.com/flagify-com/UniMCPSim) 让开发者在接入真实产品前，先验证 MCP 客户端能否发现工具、传递参数、处理返回值和运行工作流。模拟应用按产品路径区分。管理员可以编辑动作、分配 Token 权限、配置 OpenAI 兼容模型，并在 MCP Playground 中测试。
 
-> **v2.13.0-rc.4 修复评审阻塞项后的轻量「模拟环境 Environment」MVP（实验/预发布）。** 默认启动和 Docker 部署均沿用 v2.12.3 的 Legacy 服务逻辑，握手返回 `2025-06-18`。`2026-07-28` 仅在[独立 PoC](poc/dual-era-sdk/README.md) 中验证，尚未接入生产入口。
+> **v2.13.0-rc.5 复审 P1 修复后的轻量「模拟环境 Environment」MVP（实验/预发布）。** 默认启动和 Docker 部署均沿用 v2.12.3 的 Legacy 服务逻辑，握手返回 `2025-06-18`。`2026-07-28` 仅在[独立 PoC](poc/dual-era-sdk/README.md) 中验证，尚未接入生产入口。
 
 [快速开始](#快速开始) · [预置模拟器](#预置模拟器) · [协议兼容与迁移](#协议兼容与迁移) · [更新日志](CHANGELOG.md)
 

@@ -520,6 +520,20 @@ def get_tokens():
     finally:
         session_db.close()
 
+def _lock_environment_in_tx(session_db, env_id):
+    """在当前事务内对目标环境行加写锁并确认它存在。
+
+    用于 Token 绑定路径（创建 Token / 独立 PATCH / 权限 PUT）：先拿到写锁再确认环境存在，
+    之后同一事务里写入绑定并提交，避免「校验后被并发删除环境」留下悬空绑定（旧库无外键）。
+    返回 True 表示环境存在且已被锁定。
+    """
+    from sqlalchemy import text
+    result = session_db.execute(
+        text("UPDATE environments SET version = COALESCE(version, 1) WHERE id = :env_id"),
+        {"env_id": env_id},
+    )
+    return result.rowcount == 1
+
 @app.route('/admin/api/tokens', methods=['POST'])
 @admin_required
 def create_token():
@@ -552,7 +566,8 @@ def create_token():
                 environment_id = int(environment_id)
             except (TypeError, ValueError):
                 return jsonify({'error': 'environment_id 必须是整数'}), 400
-            if not session_db.query(Environment).filter_by(id=environment_id).first():
+            if not _lock_environment_in_tx(session_db, environment_id):
+                session_db.rollback()
                 return jsonify({'error': '环境不存在'}), 400
 
         # 创建Token
@@ -597,7 +612,8 @@ def update_token(token_id):
                     environment_id = int(environment_id)
                 except (TypeError, ValueError):
                     return jsonify({'error': 'environment_id 必须是整数'}), 400
-                if not session_db.query(Environment).filter_by(id=environment_id).first():
+                if not _lock_environment_in_tx(session_db, environment_id):
+                    session_db.rollback()
                     return jsonify({'error': '环境不存在'}), 400
                 token.environment_id = environment_id
 
@@ -683,7 +699,8 @@ def update_token_apps(token_id):
                     new_env_id = int(raw_env)
                 except (TypeError, ValueError):
                     return jsonify({'error': 'environment_id 必须是整数'}), 400
-                if not session_db.query(Environment).filter_by(id=new_env_id).first():
+                if not _lock_environment_in_tx(session_db, new_env_id):
+                    session_db.rollback()
                     return jsonify({'error': '环境不存在'}), 400
 
         # 全部校验通过后，同一事务内更新绑定与授权

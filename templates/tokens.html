@@ -98,7 +98,7 @@
                     </select>
                 </div>
                 <div class="d-flex gap-2">
-                    <button type="submit" class="btn btn-primary">保存权限</button>
+                    <button type="submit" id="permissionSaveBtn" class="btn btn-primary" disabled>保存权限</button>
                     <button type="button" onclick="hidePermissionModal()" class="btn btn-secondary">取消</button>
                 </div>
             </form>
@@ -130,18 +130,33 @@
         let environmentsList = [];
         let envListFailed = false;
 
-        async function loadEnvironmentsList() {
+        // 纯函数式获取：返回列表或 null，不修改共享状态（供并发弹窗各自持有局部结果）
+        async function fetchEnvironmentsSafe() {
             try {
                 const res = await fetch('/admin/api/environments');
-                if (!res.ok) throw new Error('HTTP ' + res.status);
-                environmentsList = await res.json();
+                if (!res.ok) return null;
+                return await res.json();
+            } catch (e) { return null; }
+        }
+
+        async function loadEnvironmentsList() {
+            const list = await fetchEnvironmentsSafe();
+            if (list !== null) {
+                environmentsList = list;
                 envListFailed = false;
                 return true;
-            } catch (e) {
-                environmentsList = [];
-                envListFailed = true;
-                return false;
             }
+            environmentsList = [];
+            envListFailed = true;
+            return false;
+        }
+
+        function fillEnvSelectFrom(list, selectId, selectedId) {
+            const sel = document.getElementById(selectId);
+            if (!sel) return;
+            sel.innerHTML = '<option value="">不绑定（保持原有行为）</option>' + list.map(env =>
+                `<option value="${env.id}" ${String(env.id) === String(selectedId) ? 'selected' : ''}>${escapeHtml(env.name)}${env.enabled ? '' : '（已禁用）'}</option>`
+            ).join('');
         }
 
         function fillEnvSelect(selectId, selectedId) {
@@ -338,32 +353,37 @@
             copyToClipboard(token, 'Token已复制到剪贴板');
         }
 
-        async function showPermissions(tokenId) {
-            try {
-                // 获取token信息
-                const tokenResponse = await fetch('/admin/api/tokens');
-                const tokens = await tokenResponse.json();
-                const token = tokens.find(t => t.id === tokenId);
+        let permissionReqSeq = 0;  // 权限弹窗请求序号：过期请求不得修改表单或重新打开弹窗
 
+        async function showPermissions(tokenId) {
+            const seq = ++permissionReqSeq;
+            const saveBtn = document.getElementById('permissionSaveBtn');
+            const container = document.getElementById('editAppPermissions');
+            // 加载完成前禁止保存，并清空旧表单，避免把上一个 Token 的内容误提交
+            if (saveBtn) saveBtn.disabled = true;
+            container.innerHTML = '<div style="color: var(--text-200); padding: .5rem;">加载中…</div>';
+            document.getElementById('editEnvSelect').disabled = true;
+            try {
+                // 先把所有数据取到局部变量，全部拿到后再校验序号、一次性填充
+                const [tokensRes, authorizedRes, allAppsRes, envList] = await Promise.all([
+                    fetch('/admin/api/tokens'),
+                    fetch(`/admin/api/tokens/${tokenId}/apps`),
+                    fetch('/admin/api/apps'),
+                    fetchEnvironmentsSafe(),
+                ]);
+                const tokens = await tokensRes.json();
+                const authorizedApps = await authorizedRes.json();
+                const allApps = await allAppsRes.json();
+                // 过期请求：直接放弃，不修改表单也不打开弹窗
+                if (seq !== permissionReqSeq) return;
+                const token = tokens.find(t => t.id === tokenId);
                 if (!token) {
                     alert('Token不存在');
                     return;
                 }
-
-                // 获取当前授权的应用
-                const appsResponse = await fetch(`/admin/api/tokens/${tokenId}/apps`);
-                const authorizedApps = await appsResponse.json();
                 const authorizedAppIds = authorizedApps.map(app => app.id);
-
-                // 填充表单
                 document.getElementById('editTokenId').value = tokenId;
                 document.getElementById('editTokenName').value = token.name;
-
-                // 加载所有应用并标记已授权的
-                const allAppsResponse = await fetch('/admin/api/apps');
-                const allApps = await allAppsResponse.json();
-                const container = document.getElementById('editAppPermissions');
-
                 container.innerHTML = allApps.map(app => `
                     <label style="display: block; margin: 5px 0;">
                         <input type="checkbox" name="editApps" value="${app.id}"
@@ -371,12 +391,9 @@
                         ${escapeHtml(app.display_name)} (/${escapeHtml(app.category)}/${escapeHtml(app.name)})
                     </label>
                 `).join('');
-
-                // 环境下拉：列表加载失败时禁止修改绑定（不要用空列表覆盖已有绑定）
-                const envOk = await loadEnvironmentsList();
                 const envSel = document.getElementById('editEnvSelect');
-                if (envOk) {
-                    fillEnvSelect('editEnvSelect', token.environment_id || '');
+                if (envList !== null) {
+                    fillEnvSelectFrom(envList, 'editEnvSelect', token.environment_id || '');
                     envSel.disabled = false;
                 } else {
                     envSel.innerHTML = '<option value="">' +
@@ -384,12 +401,15 @@
                         ' · 环境列表加载失败</option>';
                     envSel.disabled = true;
                 }
-
-                // 显示模态框
+                if (seq !== permissionReqSeq) return;
+                if (saveBtn) saveBtn.disabled = false;
                 document.getElementById('permissionModal').classList.add('show');
             } catch (error) {
                 console.error('Failed to load permissions:', error);
-                alert('加载权限失败');
+                if (seq === permissionReqSeq) {
+                    container.innerHTML = '';
+                    alert('加载权限失败');
+                }
             }
         }
 
@@ -409,9 +429,14 @@
 
         document.getElementById('permissionForm').addEventListener('submit', async (e) => {
             e.preventDefault();
+            const saveBtn = document.getElementById('permissionSaveBtn');
+            if (saveBtn && saveBtn.disabled) return;  // 加载未完成前不允许保存
             const tokenId = document.getElementById('editTokenId').value;
+            if (!tokenId) return;
+            const submitSeq = permissionReqSeq;
             const selectedApps = Array.from(document.querySelectorAll('#editAppPermissions input[name="editApps"]:checked'))
                 .map(cb => parseInt(cb.value));
+            if (saveBtn) saveBtn.disabled = true;
 
             try {
                 const envSelect = document.getElementById('editEnvSelect');
@@ -428,16 +453,18 @@
                 });
 
                 if (response.ok) {
-                    hidePermissionModal();
+                    if (submitSeq === permissionReqSeq) hidePermissionModal();
                     loadTokens();
                     alert('权限更新成功');
                 } else {
                     const error = await response.json();
                     alert('更新失败: ' + (error.error || '未知错误'));
+                    if (saveBtn && submitSeq === permissionReqSeq) saveBtn.disabled = false;
                 }
             } catch (error) {
                 console.error('Failed to update permissions:', error);
                 alert('更新失败');
+                if (saveBtn && submitSeq === permissionReqSeq) saveBtn.disabled = false;
             }
         });
 
