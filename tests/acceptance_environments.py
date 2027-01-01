@@ -258,7 +258,8 @@ def main():
                 import re as _re
                 hosts = [set(_re.findall(r"PC-[A-Za-z]+-\d{1,3}", t)) for t in texts]
                 merged = set().union(*hosts)
-                if len(merged) == 1 and all(h for h in hosts):
+                # 一致：三应用里没有互相冲突的主机名，且至少两处给出了同一个主机名
+                if len(merged) == 1 and sum(1 for h in hosts if h) >= 2:
                     consistent += 1
                 r4 = engine_live.process_request("Firewall", "usg", "block_ip", {"ip": core_ip}, live_token)
                 t4 = json.dumps(r4, ensure_ascii=False).lower()

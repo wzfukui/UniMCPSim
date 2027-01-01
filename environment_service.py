@@ -381,11 +381,10 @@ class EnvironmentService:
         if not isinstance(response, dict):
             return None
         # 鉴权失败 / 参数解析失败 / 模型超时 / 无法解析结果等都会带 error 字段
+        # 技术性失败（鉴权、参数、模型超时/解析失败等）在 process_request 里都带 error 字段
         if "error" in response:
             return None
-        code = response.get("code")
-        if isinstance(code, int) and code >= 400:
-            return None
+        # 业务拒绝：模型可能返回 success=false，或 code 4xx 但无 error 字段（如策略拒绝）
         if response.get("success") is False:
             return STATUS_REJECTED
         try:
@@ -394,6 +393,9 @@ class EnvironmentService:
             text = str(response).lower()
         if any(marker in text for marker in REJECTION_MARKERS):
             return STATUS_REJECTED
+        code = response.get("code")
+        if isinstance(code, int) and code >= 400:
+            return None
         return STATUS_SUCCESS
 
     def record_memory(

@@ -212,6 +212,14 @@ def test_classify_response_rules():
     assert EnvironmentService.classify_response({"error": "Missing required parameter", "code": 400}) is None
     assert EnvironmentService.classify_response({"success": False, "error": "AI generation failed", "code": 500}) is None
     assert EnvironmentService.classify_response({"code": 500, "message": "model timeout"}) is None
+    # 实测：业务拒绝可能带 4xx 但无 error 字段，应记为 rejected 而不是丢弃
+    assert EnvironmentService.classify_response(
+        {"code": 403, "success": False, "message": "封禁被拒绝：核心数据库", "data": {"status": "未执行"}}
+    ) == "rejected"
+    assert EnvironmentService.classify_response(
+        {"code": 403, "message": "block_ip operation rejected: target address is protected"}
+    ) == "rejected"
+    assert EnvironmentService.classify_response({"code": 404, "message": "not found"}) is None
     assert EnvironmentService.classify_response("not a dict") is None
 
 
